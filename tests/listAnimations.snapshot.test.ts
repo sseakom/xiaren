@@ -59,14 +59,16 @@ function testSnapshotRegression() {
     assert.equal(a.duration, 125);
     assert.equal(a.play_count, 100);
     assert.equal(a.tag, '沙雕,搞笑');
-    assert.deepEqual(a.tags, ['沙雕', '搞笑']);
+    // 云函数返回体上限 1MB，不再输出冗余 tags 数组（前端从 tag 自行 split）
+    assert.equal(a.tags, undefined);
     assert.equal(a.score, 8.5);
 
     const b = res.data[1];
     assert.equal(b.bvid, 'BV1yy7654321');
     assert.equal(b.duration, 83); // '1:23' → 83
     assert.equal(b.play_count, 200);
-    assert.deepEqual(b.tags, ['修仙', '爆笑']);
+    assert.equal(b.tag, '修仙,爆笑');
+    assert.equal(b.tags, undefined);
     assert.equal(b.score, 9);
 
     // 所有输出项都有 bvid

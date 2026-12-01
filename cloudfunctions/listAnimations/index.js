@@ -35,6 +35,10 @@ function normalizeTagList(tag) {
 /**
  * 首页/搜索只需要列表卡片字段；快照模式裁掉详情页和 DB 内部无关字段，
  * 以减少前端持久化体积。
+ *
+ * ⚠️ 云函数返回体上限 1MB（wx.cloud.callFunction）。tag 同时输出字符串和数组时，
+ * 数组部分是纯冗余（前端 normalizeSnapshotItem 会从 tag 字符串自行 split），
+ * 1655 条时整体 1063KB 超限导致客户端静默失败。因此只输出 tag 字符串。
  */
 function toSnapshotItem(item) {
   const tags = normalizeTagList(item.tag);
@@ -51,7 +55,6 @@ function toSnapshotItem(item) {
     like_count: toSafeNumber(item.like_count),
     publish_time: item.publish_time || '',
     tag: tags.join(','),
-    tags,
     ...(Number.isFinite(score) ? { score } : {}),
   };
 }
