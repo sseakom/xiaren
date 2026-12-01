@@ -3,6 +3,16 @@ import { Animation } from '@/types';
 import { CloudService } from './cloud';
 import { ListResult } from './cloudListAdapter';
 import { fuzzyScore } from '@/utils/fuzzy';
+import {
+  computeGlobalScore,
+  normalizeWeights,
+  parseWeights,
+  buildMetricScale,
+  MetricScale,
+  ScoreWeights,
+  DEFAULT_SCORE_WEIGHTS,
+  SCORE_WEIGHTS_STORAGE_KEY,
+} from '@/utils/scoreWeight';
 
 const DATASET_STORAGE_KEY = 'animations_dataset_payload_v1';
 const DATASET_VERSION_STORAGE_KEY = 'animations_dataset_version_v1';
@@ -10,6 +20,15 @@ const DATASET_UPDATED_AT_STORAGE_KEY = 'animations_dataset_updated_at_v1';
 
 /** 后台静默同步发现数据更新时触发，页面订阅后刷新 */
 export const EVENT_DATASET_UPDATED = 'animation_dataset_updated';
+
+/** 用户调整评分权重后触发，页面订阅后重新排序/刷新角标 */
+export const EVENT_SCORE_WEIGHTS_CHANGED = 'animation_score_weights_changed';
+
+/**
+ * 全局评分 = RATING_WEIGHT × 打分(WR) + POPULARITY_WEIGHT × 热度
+ * 热度由 play/like/danmaku 按用户权重合成；权重只存本地，不改服务端数据。
+ */
+const GLOBAL_SCORE_PRECISION = 1;
 
 export interface AnimationSnapshot {
   bvid: string;
@@ -36,7 +55,28 @@ type DatasetListSort =
   | 'duration_asc'
   | 'duration_desc'
   | 'score_asc'
-  | 'score_desc';
+  | 'score_desc'
+  | 'global_score_desc'
+  | 'global_score_asc';
+
+/** 按全局评分排序的比较器；需要 scale 与权重 */
+function compareByGlobalScore(
+  a: AnimationSnapshot,
+  b: AnimationSnapshot,
+  scale: MetricScale,
+  weights: ScoreWeights,
+  direction: 'asc' | 'desc' = 'desc',
+) {
+  const diff =
+    computeGlobalScore(b, weights, scale).total -
+    computeGlobalScore(a, weights, scale).total;
+  return direction === 'desc' ? diff : -diff;
+}
+
+/** 是否为全局评分排序 */
+function isGlobalScoreSort(sortBy: DatasetListSort | undefined): sortBy is 'global_score_desc' | 'global_score_asc' {
+  return sortBy === 'global_score_desc' || sortBy === 'global_score_asc';
+}
 
 function normalizeString(value: unknown) {
   return String(value || '').trim();
@@ -80,7 +120,7 @@ function normalizeSnapshotItem(item: any): AnimationSnapshot | null {
   };
 }
 
-function toAnimation(item: AnimationSnapshot): Animation {
+function toAnimation(item: AnimationSnapshot, globalScore?: number, popularityPart?: number): Animation {
   return {
     _id: item.bvid,
     bvid: item.bvid,
@@ -98,6 +138,7 @@ function toAnimation(item: AnimationSnapshot): Animation {
     tag: item.tag || '',
     tags: Array.isArray(item.tags) ? item.tags : normalizeTagList(item.tag),
     ...(typeof item.score === 'number' ? { score: item.score } : {}),
+    ...(typeof globalScore === 'number' ? { globalScore, popularityPart } : {}),
   };
 }
 
@@ -118,6 +159,10 @@ function compareBySort(a: AnimationSnapshot, b: AnimationSnapshot, sortBy: Datas
     case 'score_asc':
       return (a.score ?? 0) - (b.score ?? 0);
     case 'score_desc':
+      return (b.score ?? 0) - (a.score ?? 0);
+    case 'global_score_desc':
+    case 'global_score_asc':
+      // 真正的比较在 listPage/searchPage 中用 compareByGlobalScore 完成，这里兜底按 score
       return (b.score ?? 0) - (a.score ?? 0);
     case 'publish_time':
     default:
@@ -156,6 +201,80 @@ class AnimationDatasetServiceImpl {
   private bootstrapPromise: Promise<void> | null = null;
   /** 后台静默同步串行锁，防止并发多次同步 */
   private syncing = false;
+  /** 用户自定义权重（本地存储） */
+  private weights: ScoreWeights = { ...DEFAULT_SCORE_WEIGHTS };
+  private weightsLoaded = false;
+  /** 全局评分缓存：key=bvid → 评分结果；scale 或 weights 变化时整体重建 */
+  private globalScoreMap = new Map<string, { total: number; popularityPart: number }>();
+  private globalScoreScale: MetricScale = { play: 0, like: 0, danmaku: 0 };
+  private globalScoreDirty = true;
+
+  /** 读取本地权重；非法/缺失时用默认值（惰性，只读一次） */
+  private ensureWeightsLoaded() {
+    if (this.weightsLoaded) return;
+    this.weightsLoaded = true;
+    try {
+      this.weights = parseWeights(Taro.getStorageSync(SCORE_WEIGHTS_STORAGE_KEY));
+    } catch (err) {
+      console.warn('[AnimationDataset] 读取评分权重失败', err);
+      this.weights = { ...DEFAULT_SCORE_WEIGHTS };
+    }
+  }
+
+  /** 当前权重（归一化后，三项之和为 100） */
+  getWeights(): ScoreWeights {
+    this.ensureWeightsLoaded();
+    return { ...this.weights };
+  }
+
+  /**
+   * 保存用户权重并持久化；归一化后写入，清空评分缓存并广播事件。
+   * 返回归一化后的权重（UI 可直接回显）。
+   */
+  setWeights(next: Partial<ScoreWeights>): ScoreWeights {
+    this.ensureWeightsLoaded();
+    const normalized = normalizeWeights({ ...this.weights, ...next });
+    this.weights = normalized;
+    this.globalScoreDirty = true;
+    try {
+      Taro.setStorageSync(SCORE_WEIGHTS_STORAGE_KEY, normalized);
+    } catch (err) {
+      console.warn('[AnimationDataset] 保存评分权重失败', err);
+    }
+    Taro.eventCenter.trigger(EVENT_SCORE_WEIGHTS_CHANGED);
+    return { ...normalized };
+  }
+
+  /** 重置为默认权重 */
+  resetWeights(): ScoreWeights {
+    return this.setWeights({ ...DEFAULT_SCORE_WEIGHTS });
+  }
+
+  /** 惰性重建全局评分缓存（数据集、权重变化时） */
+  private rebuildGlobalScores() {
+    this.ensureWeightsLoaded();
+    if (!this.globalScoreDirty) return;
+    this.globalScoreDirty = false;
+    this.globalScoreScale = buildMetricScale(this.list);
+    this.globalScoreMap.clear();
+    this.list.forEach((item) => {
+      const r = computeGlobalScore(item, this.weights, this.globalScoreScale);
+      this.globalScoreMap.set(item.bvid, { total: r.total, popularityPart: r.popularityPart });
+    });
+  }
+
+  /** 供评分 tab 展示分数构成（不暴露内部缓存） */
+  getScoreBreakdown(bvid: string) {
+    this.ensureWeightsLoaded();
+    this.rebuildGlobalScores();
+    return this.globalScoreMap.get(bvid) || null;
+  }
+
+  /** 归一化基准（供 UI 解释「相对全站最大值」） */
+  getScoreScale(): MetricScale {
+    this.rebuildGlobalScores();
+    return { ...this.globalScoreScale };
+  }
 
   private readLocalList() {
     try {
@@ -180,6 +299,8 @@ class AnimationDatasetServiceImpl {
   private persist(list: AnimationSnapshot[], version: string) {
     this.list = list;
     this.version = version;
+    // 数据集变化 → 归一化基准可能变化，全局评分需重算
+    this.globalScoreDirty = true;
     Taro.setStorageSync(DATASET_STORAGE_KEY, list);
     Taro.setStorageSync(DATASET_VERSION_STORAGE_KEY, version);
     Taro.setStorageSync(DATASET_UPDATED_AT_STORAGE_KEY, Date.now());
@@ -290,12 +411,27 @@ class AnimationDatasetServiceImpl {
     category = '',
   ): Promise<ListResult<Animation>> {
     await this.ensureReady();
+    this.rebuildGlobalScores();
+    const weights = this.weights;
+    const scale = this.globalScoreScale;
     const filtered = this.list
       .filter((item) => matchListCategory(item, category))
-      .sort((a, b) => compareBySort(a, b, sortBy));
+      .sort((a, b) => {
+        if (isGlobalScoreSort(sortBy)) {
+          return compareByGlobalScore(a, b, scale, weights, sortBy === 'global_score_asc' ? 'asc' : 'desc');
+        }
+        return compareBySort(a, b, sortBy);
+      });
     const start = page * pageSize;
-    const sliced = filtered.slice(start, start + pageSize).map((item) => toAnimation(item));
+    const sliced = filtered.slice(start, start + pageSize).map((item) => this.toAnimationWithScore(item));
     return { list: sliced, total: filtered.length };
+  }
+
+  /** 把缓存中的全局评分挂到 Animation 上（卡片角标 / 排行榜用） */
+  private toAnimationWithScore(item: AnimationSnapshot): Animation {
+    const cached = this.globalScoreMap.get(item.bvid);
+    if (!cached) return toAnimation(item);
+    return toAnimation(item, cached.total, cached.popularityPart);
   }
 
   async searchPage(
@@ -311,20 +447,25 @@ class AnimationDatasetServiceImpl {
     }
 
     await this.ensureReady();
+    this.rebuildGlobalScores();
+    const weights = this.weights;
+    const scale = this.globalScoreScale;
     const scored = this.list
       .filter((item) => hasSearchCategory(item, category))
       .map((item) => ({ item, score: buildSearchScore(item, trimmedKeyword) }))
       .filter((entry) => entry.score > 0);
 
     // 有 sortBy 时按指定字段排序，否则保持 fuzzyScore 相关度排序
-    if (sortBy) {
+    if (isGlobalScoreSort(sortBy)) {
+      scored.sort((a, b) => compareByGlobalScore(a.item, b.item, scale, weights, sortBy === 'global_score_asc' ? 'asc' : 'desc'));
+    } else if (sortBy) {
       scored.sort((a, b) => compareBySort(a.item, b.item, sortBy));
     } else {
       scored.sort((a, b) => b.score - a.score);
     }
 
     const start = page * pageSize;
-    const list = scored.slice(start, start + pageSize).map((entry) => toAnimation(entry.item));
+    const list = scored.slice(start, start + pageSize).map((entry) => this.toAnimationWithScore(entry.item));
     return { list, total: scored.length };
   }
 
@@ -332,12 +473,14 @@ class AnimationDatasetServiceImpl {
     const targetBvid = normalizeString(bvid);
     if (!targetBvid) return null;
     await this.ensureReady();
+    this.rebuildGlobalScores();
     const found = this.list.find((item) => item.bvid === targetBvid);
-    return found ? toAnimation(found) : null;
+    return found ? this.toAnimationWithScore(found) : null;
   }
 
   async getMapByBvids(bvids: string[]): Promise<Map<string, Animation>> {
     await this.ensureReady();
+    this.rebuildGlobalScores();
     const targetSet = new Set(bvids.map((item) => normalizeString(item)).filter(Boolean));
     const map = new Map<string, Animation>();
     if (targetSet.size === 0) {
@@ -345,10 +488,37 @@ class AnimationDatasetServiceImpl {
     }
     this.list.forEach((item) => {
       if (targetSet.has(item.bvid)) {
-        map.set(item.bvid, toAnimation(item));
+        map.set(item.bvid, this.toAnimationWithScore(item));
       }
     });
     return map;
+  }
+
+  /**
+   * 全局评分排行榜（评分 tab 专用）：按 global_score 倒序分页。
+   * 与 listPage 区别：默认只返回有打分或热度的动画，支持按分类过滤。
+   */
+  async rankingPage(
+    page = 0,
+    pageSize = 20,
+    category = '',
+    options: { includeZero?: boolean } = {},
+  ): Promise<ListResult<Animation>> {
+    await this.ensureReady();
+    this.rebuildGlobalScores();
+    const weights = this.weights;
+    const scale = this.globalScoreScale;
+    const includeZero = options.includeZero !== false;
+    const filtered = this.list
+      .filter((item) => matchListCategory(item, category))
+      .filter((item) => {
+        if (includeZero) return true;
+        return (this.globalScoreMap.get(item.bvid)?.total || 0) > 0;
+      })
+      .sort((a, b) => compareByGlobalScore(a, b, scale, weights));
+    const start = page * pageSize;
+    const sliced = filtered.slice(start, start + pageSize).map((item) => this.toAnimationWithScore(item));
+    return { list: sliced, total: filtered.length };
   }
 
   getVersion() {

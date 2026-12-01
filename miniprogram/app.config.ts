@@ -4,6 +4,7 @@ export default defineAppConfig({
   pages: [
     'pages/index/index',
     'pages/search/index',
+    'pages/rating/index',
     'pages/user/index',
   ],
   subPackages: [
@@ -62,6 +63,12 @@ export default defineAppConfig({
         text: '搜索',
         iconPath: 'assets/tabbar/search.png',
         selectedIconPath: 'assets/tabbar/search-active.png',
+      },
+      {
+        pagePath: 'pages/rating/index',
+        text: '评分',
+        iconPath: 'assets/tabbar/rating.png',
+        selectedIconPath: 'assets/tabbar/rating-active.png',
       },
       {
         pagePath: 'pages/user/index',

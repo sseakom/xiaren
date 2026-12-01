@@ -15,6 +15,10 @@ export interface Animation {
   like_count: number;
   /** 贝叶斯综合评分（0-10） */
   score?: number;
+  /** 全局评分（0-10）：由用户自定义权重把 play/like/danmaku 与 score 合成，前端实时计算 */
+  globalScore?: number;
+  /** 全局评分中的热度部分（0-10），用于评分 tab 解释分数构成 */
+  popularityPart?: number;
   publish_time: string | Date;
   update_time: string | Date;
   durationText?: string;

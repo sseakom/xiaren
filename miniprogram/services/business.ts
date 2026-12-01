@@ -23,6 +23,7 @@ import {
   SubmissionType,
   AnimationFormPayload,
 } from '@/types';
+import type { ScoreWeights } from '@/utils/scoreWeight';
 import { UserService } from './user';
 
 /**
@@ -45,7 +46,9 @@ export type ListSort =
   | 'duration_asc'
   | 'duration_desc'
   | 'score_asc'
-  | 'score_desc';
+  | 'score_desc'
+  | 'global_score_desc'
+  | 'global_score_asc';
 
 // 向后兼容：保留 AnimationFormPayload 的 re-export
 export type { AnimationFormPayload };
@@ -116,6 +119,34 @@ export const AnimationService = {
       category,
       sortBy,
     );
+  },
+
+  /**
+   * 全局评分排行榜（评分 tab）
+   *  - 打分(WR) 与 热度(播放/点赞/弹幕 按用户权重合成) 加权后倒序
+   *  - 全部在本地快照上实时计算，权重是用户个人偏好，不改服务端 WR
+   */
+  async ranking(
+    page = 0,
+    pageSize = 20,
+    category = '',
+  ): Promise<ListResult> {
+    return AnimationDatasetService.rankingPage(page, pageSize, category);
+  },
+
+  /** 当前评分权重（归一化后，三项之和为 100）；纯本地，不走云函数 */
+  getScoreWeights(): ScoreWeights {
+    return AnimationDatasetService.getWeights();
+  },
+
+  /** 保存评分权重；返回归一化后的权重，并广播 EVENT_SCORE_WEIGHTS_CHANGED */
+  setScoreWeights(next: Partial<ScoreWeights>): ScoreWeights {
+    return AnimationDatasetService.setWeights(next);
+  },
+
+  /** 恢复默认评分权重 */
+  resetScoreWeights(): ScoreWeights {
+    return AnimationDatasetService.resetWeights();
   },
 };
 

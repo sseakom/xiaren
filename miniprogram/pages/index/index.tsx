@@ -4,7 +4,7 @@ import Taro, { useShareAppMessage, useDidShow, useReachBottom } from '@tarojs/ta
 import '@nutui/nutui-react-taro/dist/es/packages/searchbar/style/style.css';
 import { Animation } from '@/types';
 import { AnimationService, ListSort } from '@/services/business';
-import { EVENT_DATASET_UPDATED } from '@/services/animationDataset';
+import { EVENT_DATASET_UPDATED, EVENT_SCORE_WEIGHTS_CHANGED } from '@/services/animationDataset';
 import { goDetail } from '@/utils/nav';
 import { usePagination } from '@/hooks/usePagination';
 import { toastError } from '@/utils/error';
@@ -79,6 +79,7 @@ const IndexPage: React.FC = () => {
       !prev ||
       prev.route === '/pages/index/index' ||
       prev.route === '/pages/search/index' ||
+      prev.route === '/pages/rating/index' ||
       prev.route === '/pages/user/index';
     if (fromTabbar) return;
     if (list.length > 0 && !loading) {
@@ -97,6 +98,20 @@ const IndexPage: React.FC = () => {
     Taro.eventCenter.on(EVENT_DATASET_UPDATED, handler);
     return () => {
       Taro.eventCenter.off(EVENT_DATASET_UPDATED, handler);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, list.length]);
+
+  // 订阅评分权重变化：权重一变，全局评分排序（首页「评分」tab 走 global_score_desc 时）与角标都要重算
+  useEffect(() => {
+    const handler = () => {
+      if (!loading && list.length > 0) {
+        void load(0, true);
+      }
+    };
+    Taro.eventCenter.on(EVENT_SCORE_WEIGHTS_CHANGED, handler);
+    return () => {
+      Taro.eventCenter.off(EVENT_SCORE_WEIGHTS_CHANGED, handler);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, list.length]);

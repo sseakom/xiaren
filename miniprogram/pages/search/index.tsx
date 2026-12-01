@@ -5,6 +5,7 @@ import { SearchBar } from '@nutui/nutui-react-taro';
 import '@nutui/nutui-react-taro/dist/es/packages/searchbar/style/style.css';
 import { Animation } from '@/types';
 import { AnimationService, ListSort } from '@/services/business';
+import { EVENT_SCORE_WEIGHTS_CHANGED } from '@/services/animationDataset';
 import { goDetail } from '@/utils/nav';
 import { toastError } from '@/utils/error';
 import AppIcon from '@/components/AppIcon';
@@ -19,14 +20,14 @@ const PAGE_SIZE = 20;
 const STORAGE_KEY = 'search_history';
 const HOT_KEYWORDS = ['沙雕', '虾仁', '搞笑', '修仙', '末日'];
 
-/** 搜索排序 Tab：首项为相关度（默认），其余与首页一致 */
+/** 搜索排序 Tab：首项为相关度（默认），其余与首页一致；「评分」走全局评分（受评分 tab 权重影响） */
 const SEARCH_SORT_TABS: { key: ListSort | 'relevance'; label: string }[] = [
   { key: 'relevance', label: '相关度' },
   { key: 'publish_time', label: '最新' },
   { key: 'play_count_desc', label: '播放量' },
   { key: 'danmaku_count_desc', label: '弹幕' },
   { key: 'duration_desc', label: '时长' },
-  { key: 'score_desc', label: '评分' },
+  { key: 'global_score_desc', label: '评分' },
 ];
 
 /** asc/desc 切换对（相关度除外） */
@@ -34,7 +35,7 @@ const TOGGLE_PAIRS: Record<string, [ListSort, ListSort]> = {
   play_count: ['play_count_desc', 'play_count_asc'],
   danmaku_count: ['danmaku_count_desc', 'danmaku_count_asc'],
   duration: ['duration_desc', 'duration_asc'],
-  score: ['score_desc', 'score_asc'],
+  score: ['global_score_desc', 'global_score_asc'],
 };
 
 /** 取 sortBy 的分组前缀（去掉 _asc/_desc），publish_time 与 relevance 不参与 toggle */
@@ -43,6 +44,7 @@ function sortGroup(key: ListSort): string | null {
   if (key === 'danmaku_count_asc' || key === 'danmaku_count_desc') return 'danmaku_count';
   if (key === 'duration_asc' || key === 'duration_desc') return 'duration';
   if (key === 'score_asc' || key === 'score_desc') return 'score';
+  if (key === 'global_score_asc' || key === 'global_score_desc') return 'score';
   return null;
 }
 
@@ -127,6 +129,18 @@ const SearchPage: React.FC = () => {
       setLoadingMore(false);
     }
   }, []);
+
+  // 权重变化 → 若当前已搜出结果，按新的全局评分重排刷新
+  useEffect(() => {
+    const handler = () => {
+      if (!hasSearchedRef.current || loadingRef.current) return;
+      doSearch(0, { reset: true });
+    };
+    Taro.eventCenter.on(EVENT_SCORE_WEIGHTS_CHANGED, handler);
+    return () => {
+      Taro.eventCenter.off(EVENT_SCORE_WEIGHTS_CHANGED, handler);
+    };
+  }, [doSearch]);
 
   const triggerSearch = useCallback((kw: string, cat?: string, nextSortBy?: ListSort) => {
     setHasSearched(true);

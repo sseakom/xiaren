@@ -13,6 +13,12 @@ export interface AnimCardProps {
   onClick?: (item: Animation) => void;
   /** 封面占位图（CDN fallback） */
   coverFallback?: string;
+  /**
+   * 角标显示的评分：
+   *  - 'rating'（默认）：原始打分 score，保持历史行为
+   *  - 'global'：有 globalScore 时显示全局评分（随用户权重变化），否则回退 score
+   */
+  scoreMode?: 'rating' | 'global';
 }
 
 /** 封面区域：lazyLoad + error 降级 + 加载占位 */
@@ -85,12 +91,18 @@ const AnimCard: React.FC<AnimCardProps> = ({
   item,
   onClick,
   coverFallback,
+  scoreMode = 'rating',
 }) => {
   const handleClick = () => {
     if (onClick && item.bvid) onClick(item);
   };
 
   const coverSrc = item.cover || coverFallback || '';
+  // 仅 scoreMode='global' 时优先展示全局评分（含用户权重），其余保持原始打分
+  const coverScore =
+    scoreMode === 'global' && typeof item.globalScore === 'number'
+      ? item.globalScore
+      : item.score;
 
   return (
     <View
@@ -98,7 +110,7 @@ const AnimCard: React.FC<AnimCardProps> = ({
       onClick={onClick ? handleClick : undefined}
       hoverClass={onClick ? styles.hover : undefined}
     >
-      <Cover src={coverSrc} duration={item.duration} score={item.score} />
+      <Cover src={coverSrc} duration={item.duration} score={coverScore} />
       <View className={styles.animInfo}>
         <View className={styles.animTitle}>
           <Text className={styles.animTitleText}>{item.title}</Text>
