@@ -8,6 +8,7 @@ import {
   CollectionService,
   ScoreService,
 } from '@/services/business';
+import { EVENT_SCORE_WEIGHTS_CHANGED } from '@/services/animationDataset';
 import { UserService } from '@/services/user';
 import { consumeDetailPreview } from '@/utils/nav';
 import {
@@ -17,6 +18,7 @@ import {
   copyText,
 } from '@/utils/util';
 import { toastError, getErrMsg } from '@/utils/error';
+import { RATING_WEIGHT } from '@/utils/scoreWeight';
 import AppIcon from '@/components/AppIcon';
 import RatingRow from '@/components/RatingRow';
 import ScoreChart from '@/components/ScoreChart';
@@ -48,6 +50,8 @@ function createPreviewAnimation(
     tag: preview.tag || '',
     tags: preview.tags,
     status: preview.status,
+    globalScore: preview.globalScore,
+    popularityPart: preview.popularityPart,
   };
 }
 
@@ -107,6 +111,17 @@ const DetailPage: React.FC = () => {
     void loadAnimation();
     void loadCloudMeta();
   }, [loadAnimation, loadCloudMeta]);
+
+  // 订阅评分权重变化：回到前台/其他页面改了权重后，详情页的全局评分角标与综合评分同步刷新
+  useEffect(() => {
+    const handler = () => {
+      if (bvid) void loadAnimation();
+    };
+    Taro.eventCenter.on(EVENT_SCORE_WEIGHTS_CHANGED, handler);
+    return () => {
+      Taro.eventCenter.off(EVENT_SCORE_WEIGHTS_CHANGED, handler);
+    };
+  }, [bvid, loadAnimation]);
 
   useShareAppMessage(() => ({
     title: anim?.title ? `《${anim.title}》- 来看看评分` : '沙雕动画',
@@ -191,6 +206,17 @@ const DetailPage: React.FC = () => {
   const playCount = anim?.play_count || 0;
   const danmakuCount = anim?.danmaku_count || 0;
 
+  // 当前用户的全局评分（随权重变化）；快照里没有时回退社区 WR
+  const globalScore =
+    typeof anim?.globalScore === 'number'
+      ? anim.globalScore
+      : typeof anim?.score === 'number'
+        ? anim.score
+        : 0;
+  const popularityPart = anim?.popularityPart || 0;
+  const ratingWeightPct = Math.round(RATING_WEIGHT * 100);
+  const popularityWeightPct = 100 - ratingWeightPct;
+
   if (animLoading && !anim) {
     return (
       <View className={styles.pageDetail}>
@@ -220,10 +246,10 @@ const DetailPage: React.FC = () => {
               <View className={styles.coverMask}>
                 <Text className={styles.coverDuration}>{displayDuration}</Text>
               </View>
-              {/* 综合评分区隐藏时（v < 10），在头图左上角展示 anim.score */}
-              {v < 10 && typeof anim.score === 'number' && !Number.isNaN(anim.score) ? (
+              {/* 参与评分人数不足时（v < 10），在头图左上角展示全局评分 */}
+              {v < 10 && globalScore > 0 ? (
                 <View className={styles.coverScore}>
-                  <Text className={styles.coverScoreText}>{anim.score.toFixed(1)}</Text>
+                  <Text className={styles.coverScoreText}>{globalScore.toFixed(1)}</Text>
                 </View>
               ) : null}
             </View>
@@ -275,24 +301,55 @@ const DetailPage: React.FC = () => {
                 <View className={styles.sectionHeaderMain}>
                   <Text className={styles.sectionTitle}>综合评分</Text>
                   <Text className={styles.sectionDesc}>
-                    基于全部用户评分计算的 WR 综合分
+                    社区评分与热度加权，热度比例跟随你的评分权重
                   </Text>
                 </View>
                 <Text className={styles.sectionAside}>{v} 人参与</Text>
               </View>
 
               <View className={styles.scoreLayout}>
-                {/* 左：WR 综合分 */}
+                {/* 左：综合评分（当前用户的全局评分，随权重变化） */}
                 <View className={styles.scoreColLeft}>
                   <View className={styles.scoreMain}>
-                    <Text className={styles.scoreBig}>{WR.toFixed(1)}</Text>
+                    <Text className={styles.scoreBig}>{globalScore.toFixed(1)}</Text>
                   </View>
                   <Text className={styles.scoreMeta}>综合评分</Text>
+                  <Text className={styles.scoreWROnly}>社区 WR {Number(WR || 0).toFixed(1)}</Text>
                 </View>
 
                 {/* 右：评分分布 */}
                 <View className={styles.scoreColRight}>
                   <ScoreChart distribution={distribution} compact />
+                </View>
+              </View>
+              {/* 分数构成：社区评分 + 热度（按用户权重合成），随「评分」页权重变化 */}
+              <View className={styles.scoreBreakdown}>
+                <Text className={styles.scoreBreakdownDesc}>
+                  综合评分 = {ratingWeightPct}% 社区评分 + {popularityWeightPct}% 热度（热度权重可在「评分」页调整）
+                </Text>
+                <View className={styles.scorePartRow}>
+                  <Text className={styles.scorePartName}>社区评分</Text>
+                  <View className={styles.scorePartTrack}>
+                    <View
+                      className={styles.scorePartBar}
+                      style={{ width: `${ratingWeightPct}%` }}
+                    />
+                  </View>
+                  <Text className={styles.scorePartValue}>
+                    {(ratingWeightPct / 100 * (WR || 0)).toFixed(1)}
+                  </Text>
+                </View>
+                <View className={styles.scorePartRow}>
+                  <Text className={styles.scorePartName}>热度</Text>
+                  <View className={styles.scorePartTrack}>
+                    <View
+                      className={styles.scorePartBar}
+                      style={{ width: `${popularityWeightPct}%` }}
+                    />
+                  </View>
+                  <Text className={styles.scorePartValue}>
+                    {(popularityWeightPct / 100 * popularityPart).toFixed(1)}
+                  </Text>
                 </View>
               </View>
             </View>

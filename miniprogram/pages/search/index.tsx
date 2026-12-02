@@ -43,7 +43,6 @@ function sortGroup(key: ListSort): string | null {
   if (key === 'play_count_asc' || key === 'play_count_desc') return 'play_count';
   if (key === 'danmaku_count_asc' || key === 'danmaku_count_desc') return 'danmaku_count';
   if (key === 'duration_asc' || key === 'duration_desc') return 'duration';
-  if (key === 'score_asc' || key === 'score_desc') return 'score';
   if (key === 'global_score_asc' || key === 'global_score_desc') return 'score';
   return null;
 }

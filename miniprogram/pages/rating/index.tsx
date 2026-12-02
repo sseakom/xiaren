@@ -174,7 +174,7 @@ const RatingPage: React.FC = () => {
       ))}
 
       <Text className={styles.weightTip}>
-        热度 = 播放量·点赞·弹幕按上述比例合成；拖动滑块后榜单会实时重排，权重只保存在本机。
+        热度 = 播放量·点赞·弹幕按上述比例合成；权重会影响你在全站看到的所有评分（首页、搜索、详情同步生效），只保存在本机。
       </Text>
     </View>
   ), [weights, dragging, onSlide, onSlideEnd, onPreset, onReset]);
@@ -203,7 +203,7 @@ const RatingPage: React.FC = () => {
                     <Text className={styles.rankScore}>{globalScore.toFixed(1)}</Text>
                   </View>
                   <View className={styles.rankCard}>
-                    <AnimCard item={item} onClick={goDetail} scoreMode="global" />
+                    <AnimCard item={item} onClick={goDetail} />
                   </View>
                 </View>
               );

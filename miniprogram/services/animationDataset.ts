@@ -27,6 +27,8 @@ export const EVENT_SCORE_WEIGHTS_CHANGED = 'animation_score_weights_changed';
 /**
  * 全局评分 = RATING_WEIGHT × 打分(WR) + POPULARITY_WEIGHT × 热度
  * 热度由 play/like/danmaku 按用户权重合成；权重只存本地，不改服务端数据。
+ * 权重是当前用户的个人偏好，会作用于他在全站看到的所有评分：
+ * 列表/搜索卡片角标、首页与搜索的「评分」排序、评分榜、详情页综合评分。
  */
 const GLOBAL_SCORE_PRECISION = 1;
 

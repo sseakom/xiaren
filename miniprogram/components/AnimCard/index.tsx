@@ -15,8 +15,10 @@ export interface AnimCardProps {
   coverFallback?: string;
   /**
    * 角标显示的评分：
-   *  - 'rating'（默认）：原始打分 score，保持历史行为
-   *  - 'global'：有 globalScore 时显示全局评分（随用户权重变化），否则回退 score
+   *  - 'global'（默认）：全局评分（打分 + 按用户权重合成的热度，随「评分」页权重设置变化），
+   *    无 globalScore 时回退 score
+   *  - 'rating'：仅原始打分 score（社区 WR），不受权重影响
+   * 评分权重是当前用户的个人偏好，默认作用于他在全站看到的所有评分。
    */
   scoreMode?: 'rating' | 'global';
 }
@@ -91,14 +93,14 @@ const AnimCard: React.FC<AnimCardProps> = ({
   item,
   onClick,
   coverFallback,
-  scoreMode = 'rating',
+  scoreMode = 'global',
 }) => {
   const handleClick = () => {
     if (onClick && item.bvid) onClick(item);
   };
 
   const coverSrc = item.cover || coverFallback || '';
-  // 仅 scoreMode='global' 时优先展示全局评分（含用户权重），其余保持原始打分
+  // 默认展示全局评分（含用户权重）；仅 scoreMode='rating' 时保持原始打分
   const coverScore =
     scoreMode === 'global' && typeof item.globalScore === 'number'
       ? item.globalScore
