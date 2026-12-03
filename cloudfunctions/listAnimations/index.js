@@ -56,7 +56,21 @@ function toSnapshotItem(item) {
     publish_time: item.publish_time || '',
     tag: tags.join(','),
     ...(Number.isFinite(score) ? { score } : {}),
+    // 日增（服务端 heat.py 差分算出，单位：条/天）。老数据没有这几个字段，前端按 0 处理。
+    // 只在至少有一项非 0 时才输出，节省快照体积。
+    ...pickGrowth(item),
   };
+}
+
+/** 提取三项日增；全为 0 / 缺失时返回空对象（不污染快照） */
+function pickGrowth(item) {
+  const g = {
+    play_growth: toSafeNumber(item.play_growth),
+    like_growth: toSafeNumber(item.like_growth),
+    danmaku_growth: toSafeNumber(item.danmaku_growth),
+  };
+  if (g.play_growth <= 0 && g.like_growth <= 0 && g.danmaku_growth <= 0) return {};
+  return g;
 }
 
 /**

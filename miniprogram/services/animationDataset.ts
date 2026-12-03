@@ -42,6 +42,10 @@ export interface AnimationSnapshot {
   play_count: number;
   danmaku_count: number;
   like_count: number;
+  /** 日增（条/天），服务端差分算出；老快照没有 */
+  play_growth?: number;
+  like_growth?: number;
+  danmaku_growth?: number;
   score?: number;
   publish_time: string;
   tag?: string;
@@ -119,7 +123,20 @@ function normalizeSnapshotItem(item: any): AnimationSnapshot | null {
     tag: tags.join(','),
     tags,
     ...(Number.isFinite(score) ? { score } : {}),
+    // 日增：只在服务端快照带了且非 0 时透传，保持对象形状稳定
+    ...pickGrowth(item),
   };
+}
+
+/** 提取三项日增；全为 0 / 缺失时返回空对象 */
+function pickGrowth(item: any): Partial<Pick<AnimationSnapshot, 'play_growth' | 'like_growth' | 'danmaku_growth'>> {
+  const g = {
+    play_growth: toSafeNumber(item.play_growth),
+    like_growth: toSafeNumber(item.like_growth),
+    danmaku_growth: toSafeNumber(item.danmaku_growth),
+  };
+  if (g.play_growth <= 0 && g.like_growth <= 0 && g.danmaku_growth <= 0) return {};
+  return g;
 }
 
 function toAnimation(item: AnimationSnapshot, globalScore?: number, popularityPart?: number): Animation {
@@ -140,6 +157,7 @@ function toAnimation(item: AnimationSnapshot, globalScore?: number, popularityPa
     tag: item.tag || '',
     tags: Array.isArray(item.tags) ? item.tags : normalizeTagList(item.tag),
     ...(typeof item.score === 'number' ? { score: item.score } : {}),
+    ...pickGrowth(item),
     ...(typeof globalScore === 'number' ? { globalScore, popularityPart } : {}),
   };
 }

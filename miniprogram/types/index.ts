@@ -15,7 +15,11 @@ export interface Animation {
   like_count: number;
   /** 贝叶斯综合评分（0-10） */
   score?: number;
-  /** 全局评分（0-10）：由用户自定义权重把 play/like/danmaku 与 score 合成，前端实时计算；作用范围是当前用户在全站看到的所有评分（列表角标、排序、详情） */
+  /** 播放/点赞/弹幕日增（条/天），服务端差分算出；老数据或从未被刷新过的视频没有 */
+  play_growth?: number;
+  like_growth?: number;
+  danmaku_growth?: number;
+  /** 全局评分（0-10）：由用户自定义权重把 play/like/danmaku（存量 + 日增）与 score 合成，前端实时计算；作用范围是当前用户在全站看到的所有评分（列表角标、排序、详情） */
   globalScore?: number;
   /** 全局评分中的热度部分（0-10），用于评分 tab 解释分数构成 */
   popularityPart?: number;

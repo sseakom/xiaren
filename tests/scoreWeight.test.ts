@@ -9,7 +9,14 @@ import {
   DEFAULT_SCORE_WEIGHTS,
   RATING_WEIGHT,
   POPULARITY_WEIGHT,
+  STOCK_MIX,
+  MetricScale,
 } from '@/utils/scoreWeight';
+
+/** 老快照（无 growth 字段）的 scale 字面量，补齐新增的日增基准为 0 */
+const legacyScale = (play: number, like: number, danmaku: number): MetricScale => ({
+  play, like, danmaku, playGrowth: 0, likeGrowth: 0, danmakuGrowth: 0,
+});
 
 // 全局评分权重算法单测（纯函数，无 Taro 依赖）
 
@@ -48,19 +55,23 @@ function testParseWeightsRejectsGarbage() {
 
 function testBuildMetricScaleUsesMax() {
   const scale = buildMetricScale([
-    { play_count: 100, like_count: 10, danmaku_count: 0 },
-    { play_count: 300, like_count: 5, danmaku_count: 7 },
+    { play_count: 100, like_count: 10, danmaku_count: 0, play_growth: 5, like_growth: 1, danmaku_growth: 0 },
+    { play_count: 300, like_count: 5, danmaku_count: 7, play_growth: 20, like_growth: 3, danmaku_growth: 9 },
     { play_count: 'bad' as any, like_count: -1, danmaku_count: 2 },
   ]);
   assert.equal(scale.play, 300);
   assert.equal(scale.like, 10);
   assert.equal(scale.danmaku, 7);
+  // 日增基准独立取 max
+  assert.equal(scale.playGrowth, 20);
+  assert.equal(scale.likeGrowth, 3);
+  assert.equal(scale.danmakuGrowth, 9);
   // 空输入 → 全 0
-  assert.deepEqual(buildMetricScale([]), { play: 0, like: 0, danmaku: 0 });
+  assert.deepEqual(buildMetricScale([]), { play: 0, like: 0, danmaku: 0, playGrowth: 0, likeGrowth: 0, danmakuGrowth: 0 });
 }
 
 function testTopOfEveryMetricGetsFullPopularity() {
-  const scale = { play: 1000, like: 500, danmaku: 100 };
+  const scale = legacyScale(1000, 500, 100);
   const r = computeGlobalScore(
     { play_count: 1000, like_count: 500, danmaku_count: 100, score: 8 },
     DEFAULT_SCORE_WEIGHTS,
@@ -74,7 +85,7 @@ function testTopOfEveryMetricGetsFullPopularity() {
 }
 
 function testWeightsChangeRanking() {
-  const scale = { play: 1000, like: 500, danmaku: 100 };
+  const scale = legacyScale(1000, 500, 100);
   const a = { play_count: 1000, like_count: 0, danmaku_count: 0, score: 5 };
   const b = { play_count: 0, like_count: 500, danmaku_count: 0, score: 5 };
   // 只看播放 → a 胜；只看点赞 → b 胜
@@ -89,7 +100,7 @@ function testWeightsChangeRanking() {
 
 function testWeightsActuallyShiftScore() {
   // 同一视频，调高弹幕权重后弹幕贡献应上升、播放贡献应下降
-  const scale = { play: 1000, like: 500, danmaku: 100 };
+  const scale = legacyScale(1000, 500, 100);
   const item = { play_count: 1000, like_count: 0, danmaku_count: 100, score: 5 };
   const heavyPlay = computeGlobalScore(item, { play: 90, like: 0, danmaku: 10 }, scale);
   const heavyDanmaku = computeGlobalScore(item, { play: 10, like: 0, danmaku: 90 }, scale);
@@ -105,7 +116,7 @@ function testZeroScaleYieldsZeroPopularity() {
   const r = computeGlobalScore(
     { play_count: 10, like_count: 10, danmaku_count: 10, score: 7 },
     DEFAULT_SCORE_WEIGHTS,
-    { play: 0, like: 0, danmaku: 0 },
+    legacyScale(0, 0, 0),
   );
   assert.equal(r.popularityPart, 0);
   // 函数内保留一位小数：0.7 × 7 = 4.9
@@ -116,7 +127,7 @@ function testMissingScoreCountsAsZero() {
   const r = computeGlobalScore(
     { play_count: 0, like_count: 0, danmaku_count: 0 },
     DEFAULT_SCORE_WEIGHTS,
-    { play: 100, like: 100, danmaku: 100 },
+    legacyScale(100, 100, 100),
   );
   assert.equal(r.ratingPart, 0);
   assert.equal(r.total, 0);
@@ -129,9 +140,75 @@ function testTotalIsOneDecimal() {
   const r = computeGlobalScore(
     { play_count: 123, like_count: 45, danmaku_count: 6, score: 6.37 },
     { play: 41, like: 32, danmaku: 27 },
-    { play: 98765, like: 4321, danmaku: 999 },
+    legacyScale(98765, 4321, 999),
   );
   assert.equal(r.total, Math.round(r.total * 10) / 10);
+}
+
+// ---------- 日增（growth）混合 ----------
+
+function testGrowthBlendsWithStock() {
+  // 存量相同、日增不同 → 日增高的热度更高
+  const scale = buildMetricScale([
+    { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 100, like_growth: 0, danmaku_growth: 0 },
+    { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 0, like_growth: 0, danmaku_growth: 0 },
+  ]);
+  const hot = computeGlobalScore(
+    { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 100, score: 5 },
+    { play: 100, like: 0, danmaku: 0 }, scale,
+  );
+  const cold = computeGlobalScore(
+    { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 0, score: 5 },
+    { play: 100, like: 0, danmaku: 0 }, scale,
+  );
+  // 存量都是 top1 → norm = STOCK_MIX × 1 + (1 - STOCK_MIX) × {1|0}
+  assert.equal(hot.popularityPart, 10);
+  assert.equal(cold.popularityPart, Math.round(STOCK_MIX * 100) / 10);
+  assert.ok(hot.total > cold.total, `hot=${hot.total} cold=${cold.total}`);
+}
+
+function testGrowthLetsRisingOutrankBigger() {
+  // B 存量是 A 的 2 倍，但 A 日增是 B 的 10 倍 → A 热度应更高（log 压缩 + 混合）
+  const scale = buildMetricScale([
+    { play_count: 2000000, like_count: 0, danmaku_count: 0, play_growth: 100, like_growth: 0, danmaku_growth: 0 },
+    { play_count: 1000000, like_count: 0, danmaku_count: 0, play_growth: 10000, like_growth: 0, danmaku_growth: 0 },
+  ]);
+  const rising = computeGlobalScore(
+    { play_count: 1000000, like_count: 0, danmaku_count: 0, play_growth: 10000, score: 5 },
+    { play: 100, like: 0, danmaku: 0 }, scale,
+  );
+  const bigButCold = computeGlobalScore(
+    { play_count: 2000000, like_count: 0, danmaku_count: 0, play_growth: 100, like_growth: 0, danmaku_growth: 0 },
+    { play: 100, like: 0, danmaku: 0 }, scale,
+  );
+  assert.ok(rising.popularityPart > bigButCold.popularityPart,
+    `rising=${rising.popularityPart} bigButCold=${bigButCold.popularityPart}`);
+}
+
+function testNoGrowthDataFallsBackToStockOnly() {
+  // 快照里没有任何 growth 字段 → growthMax 全 0 → 不砍半，退化成纯存量
+  const items = [
+    { play_count: 1000, like_count: 0, danmaku_count: 0, score: 5 },
+    { play_count: 500, like_count: 0, danmaku_count: 0, score: 5 },
+  ];
+  const scale = buildMetricScale(items);
+  assert.equal(scale.playGrowth, 0);
+  const r = computeGlobalScore(items[0], { play: 100, like: 0, danmaku: 0 }, scale);
+  assert.equal(r.popularityPart, 10); // 存量 top1 → 满分，而非 STOCK_MIX × 10
+}
+
+function testPartialGrowthDataDoesNotPenalizeColdVideos() {
+  // 只有部分视频有 growth（其余从未被刷新过）：有 growth 但为 0 的视频，日增侧归一化为 0，这是「合法的 0 增长」；
+  // 完全没有 growth 字段的视频，日增侧也按 0 —— 两者应得到相同的热度，不能因为「没字段」反而更高
+  const withZero = { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 0, like_growth: 0, danmaku_growth: 0, score: 5 };
+  const noField = { play_count: 1000, like_count: 0, danmaku_count: 0, score: 5 };
+  const scale = buildMetricScale([
+    withZero,
+    { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 50, like_growth: 0, danmaku_growth: 0 },
+  ]);
+  const a = computeGlobalScore(withZero, { play: 100, like: 0, danmaku: 0 }, scale);
+  const b = computeGlobalScore(noField, { play: 100, like: 0, danmaku: 0 }, scale);
+  assert.equal(a.popularityPart, b.popularityPart);
 }
 
 test('normalizeWeights 按总和缩放到 100', testNormalizeWeightsScalesToHundred);
@@ -144,3 +221,7 @@ test('权重变化会实际移动分数', testWeightsActuallyShiftScore);
 test('scale 全 0 → 热度 0', testZeroScaleYieldsZeroPopularity);
 test('缺失打分按 0 计', testMissingScoreCountsAsZero);
 test('总分保留一位小数', testTotalIsOneDecimal);
+test('日增与存量按 STOCK_MIX 混合', testGrowthBlendsWithStock);
+test('高日增可反超更大存量', testGrowthLetsRisingOutrankBigger);
+test('无 growth 数据时退化为纯存量', testNoGrowthDataFallsBackToStockOnly);
+test('growth=0 与无 growth 字段热度一致', testPartialGrowthDataDoesNotPenalizeColdVideos);

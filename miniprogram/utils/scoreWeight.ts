@@ -4,9 +4,18 @@
 // 播放量 / 点赞 / 弹幕 原本只是展示字段，不参与评分。
 // 本模块让用户自定义三项热度指标的权重，与打分合成一个「全局评分」，
 // 用于「评分」tab 排行榜与卡片角标。所有计算在前端快照上实时完成，不改服务端 WR。
+//
+// 2026-12 起服务端快照新增 play_growth / like_growth / danmaku_growth（日增），
+// 每项指标 = 存量归一化 × STOCK_MIX + 日增归一化 × (1 - STOCK_MIX)。
+// 用户权重同时作用于存量与日增，「看播放」就是既看累计播放也看播放增速。
+// 老快照没有 growth 字段时日增部分为 0，退化为纯存量逻辑。
+
+/** 存量在单项指标中的占比；日增占其余。0.5 表示各半 */
+export const STOCK_MIX = 0.5;
 
 export type MetricKey = 'play' | 'like' | 'danmaku';
 export type MetricField = 'play_count' | 'like_count' | 'danmaku_count';
+export type GrowthField = 'play_growth' | 'like_growth' | 'danmaku_growth';
 
 /** 三项热度指标权重（0-100），用户自定义，存储时会归一化为总和 100 */
 export interface ScoreWeights {
@@ -32,11 +41,14 @@ export const METRIC_META: { key: MetricKey; label: string; field: MetricField }[
   { key: 'danmaku', label: '弹幕', field: 'danmaku_count' },
 ];
 
-/** 热度指标快照（计算全局评分只需要这三个字段） */
+/** 热度指标快照（计算全局评分只需要这几个字段；*_growth 可选，老快照没有） */
 export interface MetricSource {
   play_count: number;
   like_count: number;
   danmaku_count: number;
+  play_growth?: number;
+  like_growth?: number;
+  danmaku_growth?: number;
 }
 
 /** 全局评分结果 */
@@ -105,24 +117,38 @@ export function parseWeights(raw: unknown): ScoreWeights {
   });
 }
 
-/** 三项指标的归一化基准（取全量快照中的最大值） */
+/** 三项指标的归一化基准（存量与日增各取全量快照中的最大值） */
 export interface MetricScale {
   play: number;
   like: number;
   danmaku: number;
+  /** 日增基准；快照里没有任何 growth 字段时全为 0（此时退化为纯存量） */
+  playGrowth: number;
+  likeGrowth: number;
+  danmakuGrowth: number;
 }
+
+const GROWTH_FIELD_OF: Record<MetricKey, GrowthField> = {
+  play: 'play_growth',
+  like: 'like_growth',
+  danmaku: 'danmaku_growth',
+};
 
 /**
  * 由一批动画计算归一化基准：每项取该指标在样本中的最大值（> 0 才生效）。
  * 用 max 而非 sum/avg，保证归一化后 ∈ [0,1]，且 top1 恰好为 1。
+ * 存量与日增分别取 max，互不影响。
  */
 export function buildMetricScale(items: MetricSource[]): MetricScale {
-  const scale: MetricScale = { play: 0, like: 0, danmaku: 0 };
+  const scale: MetricScale = { play: 0, like: 0, danmaku: 0, playGrowth: 0, likeGrowth: 0, danmakuGrowth: 0 };
   (items || []).forEach((item) => {
     if (!item) return;
     scale.play = Math.max(scale.play, toSafeNumber(item.play_count));
     scale.like = Math.max(scale.like, toSafeNumber(item.like_count));
     scale.danmaku = Math.max(scale.danmaku, toSafeNumber(item.danmaku_count));
+    scale.playGrowth = Math.max(scale.playGrowth, toSafeNumber(item.play_growth));
+    scale.likeGrowth = Math.max(scale.likeGrowth, toSafeNumber(item.like_growth));
+    scale.danmakuGrowth = Math.max(scale.danmakuGrowth, toSafeNumber(item.danmaku_growth));
   });
   return scale;
 }
@@ -132,6 +158,19 @@ function normalizeMetric(value: number, max: number): number {
   if (!(max > 0) || !(value > 0)) return 0;
   // log(1 + v) / log(1 + max) ∈ [0, 1]，对长尾分布更友好
   return Math.log1p(value) / Math.log1p(max);
+}
+
+/**
+ * 单项指标合成：存量 × STOCK_MIX + 日增 × (1 - STOCK_MIX)。
+ * 任一侧基准为 0（老快照 / 从未被刷新过）时，把全部权重给另一侧，
+ * 避免「有存量但没日增」的视频被硬砍一半。
+ */
+function blendMetric(stock: number, stockMax: number, growth: number, growthMax: number): number {
+  const s = normalizeMetric(stock, stockMax);
+  const g = normalizeMetric(growth, growthMax);
+  if (!(growthMax > 0)) return s; // 快照里没有日增数据 → 纯存量
+  if (!(stockMax > 0)) return g; // 理论上不会发生，兜底
+  return STOCK_MIX * s + (1 - STOCK_MIX) * g;
 }
 
 /** 打分部分（0-10）：缺分/非法按 0 处理 */
@@ -145,10 +184,11 @@ export function ratingPartOf(score: unknown): number {
  * 计算全局评分：
  *   global = 0.7 × 打分(WR, 0-10) + 0.3 × 热度(0-10)
  *   热度   = 10 × Σ w_i × norm_i      （w_i 为归一化后的权重，Σw = 1）
+ *   norm_i = STOCK_MIX × 存量归一化 + (1 - STOCK_MIX) × 日增归一化
  * 用户权重只影响热度部分的内部配比；打分与热度的 7:3 大盘比例固定，保证社区评分仍是主导。
- * @param item      动画快照（需 play_count/like_count/danmaku_count/score）
+ * @param item      动画快照（需 play_count/like_count/danmaku_count/score；*_growth 可选）
  * @param weights   用户权重（未归一化也可以，内部会归一化）
- * @param scale     由 buildMetricScale 得到的归一化基准
+ * @param scale     由 buildMetricScale 得到的归一化基准（含存量与日增）
  */
 export function computeGlobalScore(
   item: MetricSource & { score?: number },
@@ -156,10 +196,14 @@ export function computeGlobalScore(
   scale: MetricScale,
 ): GlobalScoreResult {
   const w = normalizeWeights(weights);
+  const stock = (k: MetricKey) => toSafeNumber(item?.[`${k}_count` as MetricField]);
+  const growth = (k: MetricKey) => toSafeNumber(item?.[GROWTH_FIELD_OF[k]]);
+  const stockMax = (k: MetricKey) => scale[k];
+  const growthMax = (k: MetricKey) => scale[`${k}Growth` as `${MetricKey}Growth`];
   const normalized: Record<MetricKey, number> = {
-    play: normalizeMetric(toSafeNumber(item?.play_count), scale.play),
-    like: normalizeMetric(toSafeNumber(item?.like_count), scale.like),
-    danmaku: normalizeMetric(toSafeNumber(item?.danmaku_count), scale.danmaku),
+    play: blendMetric(stock('play'), stockMax('play'), growth('play'), growthMax('play')),
+    like: blendMetric(stock('like'), stockMax('like'), growth('like'), growthMax('like')),
+    danmaku: blendMetric(stock('danmaku'), stockMax('danmaku'), growth('danmaku'), growthMax('danmaku')),
   };
   const contributions: Record<MetricKey, number> = {
     play: (w.play / 100) * normalized.play,
