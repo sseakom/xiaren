@@ -80,6 +80,23 @@ async function uploadCode(project, ver, robot) {
   console.log(`✅ 体验版上传完成（v${version}${robot ? ', robot=' + robot : ''}）`)
 }
 
+/**
+ * 生成预览版二维码：上传当前 dist 代码，返回临时二维码（扫码直接运行，不进版本列表）。
+ * 二维码写入 preview-qrcode.png（已 gitignore），并打印 base64 便于终端外查看。
+ * @param ver  可选版本说明（仅用于备注）
+ * @param robot 可选机器人编号
+ */
+async function previewCode(project, ver, robot) {
+  const { branch, hash } = gitInfo()
+  const gitPart = branch || hash ? `${branch ? branch + '@' : ''}${hash}` : ''
+  const desc = `预览 v${ver || ''}${gitPart ? ' ' + gitPart : ''} ${new Date().toLocaleString('zh-CN')}`
+  const opts = { project, desc, setting: { es6: false, minify: true }, qrcodeFormat: 'image', qrcodeOutputDest: path.resolve(ROOT, 'preview-qrcode.png') }
+  if (robot) opts.robot = Number(robot)
+  const result = await ci.preview(opts)
+  console.log(`✅ 预览版生成完成，二维码已写入 preview-qrcode.png`)
+  return result
+}
+
 async function uploadCloud(project, name) {
   const result = await ci.cloud.uploadFunction({
     project,
@@ -105,6 +122,8 @@ async function uploadAllCloud(project) {
   try {
     if (action === 'code') {
       await uploadCode(project, name, robot)
+    } else if (action === 'preview') {
+      await previewCode(project, name, robot)
     } else if (action === 'cloud') {
       name ? await uploadCloud(project, name) : await uploadAllCloud(project)
     } else {
