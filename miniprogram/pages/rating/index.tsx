@@ -10,11 +10,9 @@ import {
   METRIC_META,
   RATING_WEIGHT,
   POPULARITY_WEIGHT,
-  DEFAULT_GROWTH_MIX,
-  GROWTH_MIX_MIN,
-  GROWTH_MIX_MAX,
 } from '@/utils/scoreWeight';
 import { goDetail } from '@/utils/nav';
+import { formatNumber } from '@/utils/util';
 import { usePagination } from '@/hooks/usePagination';
 import { toastError } from '@/utils/error';
 import AppIcon from '@/components/AppIcon';
@@ -29,6 +27,13 @@ const PAGE_SIZE = 20;
 /** 只有前三名展示奖牌样式 */
 const MEDAL_RANKS = 3;
 
+/** 评分 tab 的两个视图：评分榜（存量+日增按权重合成）/ 热度榜（只看日增） */
+type RankingView = 'ranking' | 'trending';
+const VIEW_TABS: { key: RankingView; label: string }[] = [
+  { key: 'ranking', label: '评分榜' },
+  { key: 'trending', label: '热度榜' },
+];
+
 /** 权重预设：一键切换常见偏好 */
 const PRESETS: { label: string; weights: ScoreWeights }[] = [
   { label: '均衡', weights: { play: 34, like: 33, danmaku: 33 } },
@@ -36,15 +41,6 @@ const PRESETS: { label: string; weights: ScoreWeights }[] = [
   { label: '看点赞', weights: { play: 15, like: 70, danmaku: 15 } },
   { label: '看弹幕', weights: { play: 15, like: 15, danmaku: 70 } },
 ];
-
-/** 日增占比的状态文案：0 = 只看存量，100 = 只看增速 */
-function growthMixLabel(pct: number): string {
-  if (pct <= 10) return '只看存量';
-  if (pct >= 90) return '只看增速';
-  if (pct >= 60) return '偏增速';
-  if (pct <= 40) return '偏存量';
-  return '存量增速均衡';
-}
 
 function medalOf(rank: number): string {
   if (rank === 1) return '🥇';
@@ -55,18 +51,22 @@ function medalOf(rank: number): string {
 
 const RatingPage: React.FC = () => {
   const [weights, setWeights] = useState<ScoreWeights>(() => ({ play: 34, like: 33, danmaku: 33 }));
-  /** 日增占比（0-100）：热度里「增速」相对「存量」的比重 */
-  const [growthMix, setGrowthMix] = useState<number>(DEFAULT_GROWTH_MIX * 100);
   const [category, setCategory] = useState('');
   /** 滑块拖动中：禁止列表重排，松手后再应用 */
   const [dragging, setDragging] = useState(false);
+  /** 当前视图：评分榜 / 热度榜 */
+  const [view, setView] = useState<RankingView>('ranking');
 
   const { list, loading, loadingMore, hasMore, load, handleLoadMore } = usePagination<Animation>(
     async (p) => {
+      if (view === 'trending') {
+        const res = await AnimationService.trending(p, PAGE_SIZE, category);
+        return { list: res.list || [], total: res.total };
+      }
       const res = await AnimationService.ranking(p, PAGE_SIZE, category);
       return { list: res.list || [], total: res.total };
     },
-    [category],
+    [category, view],
     (err) => toastError('[Rating]', err),
   );
 
@@ -78,7 +78,6 @@ const RatingPage: React.FC = () => {
   // 首次进入读取本地权重
   useEffect(() => {
     setWeights(AnimationService.getScoreWeights());
-    setGrowthMix(AnimationService.getGrowthMix());
   }, []);
 
   // 权重变化 → 列表按新全局评分重排；数据集后台更新也刷新
@@ -127,29 +126,20 @@ const RatingPage: React.FC = () => {
     });
   }, []);
 
-  /** 日增滑块拖动中：只预览 */
-  const onGrowthSlide = useCallback((value: number) => {
-    setDragging(true);
-    setGrowthMix(value);
-  }, []);
-
-  /** 日增滑块松手：落盘并触发重排 */
-  const onGrowthSlideEnd = useCallback((value: number) => {
-    setDragging(false);
-    setGrowthMix(AnimationService.setGrowthMix(value));
-  }, []);
-
   const onPreset = useCallback((preset: ScoreWeights) => {
     setWeights(AnimationService.setScoreWeights(preset));
   }, []);
 
   const onReset = useCallback(() => {
     setWeights(AnimationService.resetScoreWeights());
-    setGrowthMix(AnimationService.getGrowthMix());
   }, []);
 
   const onSwitchCategory = useCallback((cat: string) => {
     setCategory(cat);
+  }, []);
+
+  const onSwitchView = useCallback((next: RankingView) => {
+    setView(next);
   }, []);
 
   // 权重面板（weights 变化时重建）
@@ -207,53 +197,40 @@ const RatingPage: React.FC = () => {
         </View>
       ))}
 
-      <View className={styles.growthDivider} />
-
-      <View className={styles.sliderRow}>
-        <View className={styles.sliderLabel}>
-          <View className={styles.sliderNameWrap}>
-            <Text className={styles.sliderName}>热度趋势</Text>
-            <Text className={styles.sliderHint}>日增占比</Text>
-          </View>
-          <Text className={`${styles.sliderValue} ${dragging ? styles.sliderValueActive : ''}`}>
-            {growthMixLabel(growthMix)} · {Math.round(growthMix)}%
-          </Text>
-        </View>
-        <Slider
-          className={styles.slider}
-          min={GROWTH_MIX_MIN}
-          max={GROWTH_MIX_MAX}
-          step={1}
-          value={Math.round(growthMix)}
-          activeColor="#28b894"
-          backgroundColor="#eeeeee"
-          block-size={20}
-          block-color="#28b894"
-          onChanging={(e: { detail: { value: number } }) => onGrowthSlide(Number(e.detail.value))}
-          onChange={(e: { detail: { value: number } }) => onGrowthSlideEnd(Number(e.detail.value))}
-        />
-        <View className={styles.growthScale}>
-          <Text className={styles.growthScaleText}>只看累计存量</Text>
-          <Text className={styles.growthScaleText}>只看近期增速</Text>
-        </View>
-      </View>
-
       <Text className={styles.weightTip}>
-        热度 = 播放量·点赞·弹幕按上述比例合成，每项再按「存量 / 日增」混合；权重会影响你在全站看到的所有评分（首页、搜索、详情同步生效），只保存在本机。
+        热度 = 播放量·点赞·弹幕按上述比例合成，每项按「存量 / 近期增速」各半混合；权重会影响你在全站看到的所有评分（首页、搜索、详情同步生效），只保存在本机。
       </Text>
     </View>
-  ), [weights, growthMix, dragging, onSlide, onSlideEnd, onGrowthSlide, onGrowthSlideEnd, onPreset, onReset]);
+  ), [weights, dragging, onSlide, onSlideEnd, onPreset, onReset]);
 
   return (
     <View className={styles.pageRating}>
-      {weightPanel}
+      {view === 'ranking' && weightPanel}
 
       <View className={styles.toolbar}>
-        <Text className={styles.toolbarTitle}>评分榜</Text>
+        <View className={styles.viewTabs}>
+          {VIEW_TABS.map((tab) => (
+            <Text
+              key={tab.key}
+              className={`${styles.viewTab} ${view === tab.key ? styles.viewTabActive : ''}`}
+              onClick={() => onSwitchView(tab.key)}
+            >
+              {tab.label}
+            </Text>
+          ))}
+        </View>
         <View className={styles.toolbarRight}>
           <CategoryFilter value={category} onChange={onSwitchCategory} />
         </View>
       </View>
+
+      {view === 'trending' && (
+        <View className={styles.trendHint}>
+          <Text className={styles.trendHintText}>
+            按近期播放·点赞·弹幕的增长速度排名，不等同于累计热度；数据自上次采集起算。
+          </Text>
+        </View>
+      )}
 
       <Skeleton type="card" loading={loading}>
         {list.length > 0 ? (
@@ -261,11 +238,12 @@ const RatingPage: React.FC = () => {
             {list.map((item, idx) => {
               const rank = idx + 1;
               const globalScore = typeof item.globalScore === 'number' ? item.globalScore : 0;
+              const isTrend = view === 'trending';
               return (
                 <View key={item.bvid} className={styles.rankItem}>
                   <View className={`${styles.rankBadge} ${rank <= MEDAL_RANKS ? styles.rankBadgeTop : ''}`}>
                     <Text className={styles.rankBadgeText}>{medalOf(rank)}</Text>
-                    <Text className={styles.rankScore}>{globalScore.toFixed(1)}</Text>
+                    <Text className={styles.rankScore}>{isTrend ? '+' + formatNumber(item.play_growth || 0) : globalScore.toFixed(1)}</Text>
                   </View>
                   <View className={styles.rankCard}>
                     <AnimCard item={item} onClick={goDetail} />
@@ -279,8 +257,8 @@ const RatingPage: React.FC = () => {
           !loading && (
             <EmptyState
               icon={<AppIcon name="rating" size="100rpx" />}
-              title="暂无评分数据"
-              description="换个分类看看"
+              title={view === 'trending' ? '暂无热度数据' : '暂无评分数据'}
+              description={view === 'trending' ? '等下一次采集后回来看看' : '换个分类看看'}
             />
           )
         )}

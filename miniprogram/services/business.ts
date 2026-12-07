@@ -48,7 +48,8 @@ export type ListSort =
   | 'score_asc'
   | 'score_desc'
   | 'global_score_desc'
-  | 'global_score_asc';
+  | 'global_score_asc'
+  | 'trend_desc';
 
 // 向后兼容：保留 AnimationFormPayload 的 re-export
 export type { AnimationFormPayload };
@@ -134,6 +135,18 @@ export const AnimationService = {
     return AnimationDatasetService.rankingPage(page, pageSize, category);
   },
 
+  /**
+   * 热度榜：按三项日增（播放 0.5 / 点赞 0.3 / 弹幕 0.2）排名，不看累计存量。
+   * 没有日增数据的条目不上榜；用于评分 tab 的「热度榜」视图。
+   */
+  async trending(
+    page = 0,
+    pageSize = 20,
+    category = '',
+  ): Promise<ListResult> {
+    return AnimationDatasetService.trendingPage(page, pageSize, category);
+  },
+
   /** 当前评分权重（归一化后，三项之和为 100）；纯本地，不走云函数 */
   getScoreWeights(): ScoreWeights {
     return AnimationDatasetService.getWeights();
@@ -144,19 +157,9 @@ export const AnimationService = {
     return AnimationDatasetService.setWeights(next);
   },
 
-  /** 恢复默认评分权重（含默认日增占比） */
+  /** 恢复默认评分权重 */
   resetScoreWeights(): ScoreWeights {
     return AnimationDatasetService.resetWeights();
-  },
-
-  /** 当前热度里的日增占比（0-100）；纯本地，不走云函数 */
-  getGrowthMix(): number {
-    return AnimationDatasetService.getGrowthMix();
-  },
-
-  /** 保存日增占比；返回收敛后的值（0-100），并广播 EVENT_SCORE_WEIGHTS_CHANGED */
-  setGrowthMix(value: number): number {
-    return AnimationDatasetService.setGrowthMix(value);
   },
 };
 

@@ -105,37 +105,6 @@
   margin: $spacing-xs 0 0;
 }
 
-/* ===== 热度趋势（日增占比） ===== */
-.growthDivider {
-  height: 1rpx;
-  background: $color-divider;
-  margin: $spacing-md 0 $spacing-xs;
-}
-
-.sliderNameWrap {
-  display: flex;
-  align-items: baseline;
-  min-width: 0;
-}
-
-.sliderHint {
-  margin-left: $spacing-xs;
-  font-size: $font-size-xs;
-  color: $color-text-tertiary;
-}
-
-.growthScale {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 2rpx;
-}
-
-.growthScaleText {
-  font-size: $font-size-xs;
-  color: $color-text-tertiary;
-  line-height: $line-height-normal;
-}
-
 .weightTip {
   display: block;
   margin-top: $spacing-sm;
@@ -160,6 +129,41 @@
 
 .toolbarRight {
   position: relative;
+}
+
+/* 评分榜 / 趋势榜 切换 */
+.viewTabs {
+  display: flex;
+  align-items: center;
+  background: $color-bg-page;
+  border-radius: $radius-button;
+  padding: 4rpx;
+}
+
+.viewTab {
+  font-size: $font-size-sm;
+  color: $color-text-secondary;
+  padding: 8rpx $spacing-md;
+  border-radius: $radius-button;
+  transition: all $transition-fast;
+}
+
+.viewTabActive {
+  color: $color-primary;
+  background: $color-bg-card;
+  font-weight: $font-weight-semibold;
+  box-shadow: 0 2rpx 8rpx rgba(0, 0, 0, 0.06);
+}
+
+/* 趋势榜说明 */
+.trendHint {
+  padding: 0 $spacing-md $spacing-xs;
+}
+
+.trendHintText {
+  font-size: $font-size-xs;
+  color: $color-text-tertiary;
+  line-height: 1.5;
 }
 
 /* ===== 排行榜 ===== */

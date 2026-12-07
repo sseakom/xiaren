@@ -6,21 +6,15 @@
 // 用于「评分」tab 排行榜与卡片角标。所有计算在前端快照上实时完成，不改服务端 WR。
 //
 // 2026-12 起服务端快照新增 play_growth / like_growth / danmaku_growth（日增），
-// 每项指标 = 存量归一化 × (1 - growthMix) + 日增归一化 × growthMix。
-// growthMix（日增占比）由用户在评分 tab 的「热度」滑块调节，默认 50%。
+// 每项指标 = 存量归一化 × (1 - growthMix) + 日增归一化 × growthMix，growthMix 固定 50%
+// （原「增速占比」滑块已于 2026-12-07 移除，综合评分里存量与增速各半）。
 // 用户权重同时作用于存量与日增，「看播放」就是既看累计播放也看播放增速。
 // 老快照没有 growth 字段时日增部分为 0，退化为纯存量逻辑。
 
-/** 日增（增速）在每项指标中的默认占比（0-1）；存量占其余 */
+/** 日增（增速）在每项指标中的占比（0-1）；存量占其余。固定值，不再对用户开放调节 */
 export const DEFAULT_GROWTH_MIX = 0.5;
 /** 兼容旧引用：历史代码里的 STOCK_MIX 即「存量占比」= 1 - DEFAULT_GROWTH_MIX */
 export const STOCK_MIX = 1 - DEFAULT_GROWTH_MIX;
-
-/** 日增占比的取值范围（UI 滑块用，百分比整数） */
-export const GROWTH_MIX_MIN = 0;
-export const GROWTH_MIX_MAX = 100;
-/** 日增占比存储 key（Taro storage，存 0-100 的整数） */
-export const GROWTH_MIX_STORAGE_KEY = 'score_growth_mix';
 
 export type MetricKey = 'play' | 'like' | 'danmaku';
 export type MetricField = 'play_count' | 'like_count' | 'danmaku_count';
@@ -194,7 +188,7 @@ export function normalizeGrowthMix(value: unknown): number {
   if (value === undefined || value === null || value === '') return DEFAULT_GROWTH_MIX;
   const n = Number(value);
   if (!Number.isFinite(n)) return DEFAULT_GROWTH_MIX;
-  return Math.min(GROWTH_MIX_MAX, Math.max(GROWTH_MIX_MIN, n)) / 100;
+  return Math.min(100, Math.max(0, n)) / 100;
 }
 
 /** 打分部分（0-10）：缺分/非法按 0 处理 */
@@ -253,3 +247,19 @@ export function computeGlobalScore(
 export const RATING_WEIGHT = 0.7;
 /** 热度在全局评分中的占比 */
 export const POPULARITY_WEIGHT = 0.3;
+
+/** 趋势分里三项日增的固定权重（播放 0.5 / 点赞 0.3 / 弹幕 0.2），不受用户权重影响 */
+export const TREND_WEIGHTS: Record<MetricKey, number> = { play: 0.5, like: 0.3, danmaku: 0.2 };
+
+/**
+ * 趋势分（0-1）：三项日增分别除以全库日增最大值归一化，再按 TREND_WEIGHTS 加权。
+ * 只看「近期涨了多少」，不看累计存量与打分；没有日增数据（老快照 / 未刷新过）为 0。
+ * 用于评分 tab 的「热度榜」。
+ */
+export function trendScoreOf(item: MetricSource, scale: MetricScale): number {
+  const ratio = (v: number | undefined, max: number) => (max > 0 ? Math.max(0, toSafeNumber(v)) / max : 0);
+  const play = ratio(item?.play_growth, scale.playGrowth);
+  const like = ratio(item?.like_growth, scale.likeGrowth);
+  const danmaku = ratio(item?.danmaku_growth, scale.danmakuGrowth);
+  return TREND_WEIGHTS.play * play + TREND_WEIGHTS.like * like + TREND_WEIGHTS.danmaku * danmaku;
+}

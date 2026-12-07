@@ -345,3 +345,35 @@ test('growthMix 越界被收敛', testGrowthMixOutOfRangeIsClamped);
 test('无 growth 数据时 growthMix 无效、仍为纯存量', testGrowthMixNoGrowthDataStillStockOnly);
 test('normalizeGrowthMix 收敛与回退', testNormalizeGrowthMix);
 test('blendMetric 线性混合', testBlendMetricMix);
+
+// ===== 趋势分（趋势榜）=====
+
+import { trendScoreOf, TREND_WEIGHTS } from '@/utils/scoreWeight';
+
+const trendScale: MetricScale = {
+  play: 1000, like: 100, danmaku: 50,
+  playGrowth: 200, likeGrowth: 20, danmakuGrowth: 10,
+};
+
+test('trendScoreOf: 按播放0.5/点赞0.3/弹幕0.2 归一化加权', () => {
+  // 播放日增 100/200=0.5, 点赞 10/20=0.5, 弹幕 5/10=0.5 → 0.5
+  assert.strictEqual(
+    trendScoreOf({ play_count: 0, like_count: 0, danmaku_count: 0, play_growth: 100, like_growth: 10, danmaku_growth: 5 }, trendScale),
+    0.5,
+  );
+  // 只涨播放：200/200=1 → 0.5
+  assert.strictEqual(
+    trendScoreOf({ play_count: 0, like_count: 0, danmaku_count: 0, play_growth: 200, like_growth: 0, danmaku_growth: 0 }, trendScale),
+    TREND_WEIGHTS.play,
+  );
+});
+
+test('trendScoreOf: 没有日增数据为 0，不上榜', () => {
+  assert.strictEqual(trendScoreOf({ play_count: 99999, like_count: 999, danmaku_count: 99 }, trendScale), 0);
+  assert.strictEqual(trendScoreOf({ play_count: 1, like_count: 1, danmaku_count: 1, play_growth: 0, like_growth: 0, danmaku_growth: 0 }, trendScale), 0);
+});
+
+test('trendScoreOf: 全库无日增基准（老快照）时安全返回 0', () => {
+  const emptyScale = { play: 1, like: 1, danmaku: 1, playGrowth: 0, likeGrowth: 0, danmakuGrowth: 0 };
+  assert.strictEqual(trendScoreOf({ play_count: 1, like_count: 1, danmaku_count: 1, play_growth: 999, like_growth: 999, danmaku_growth: 999 }, emptyScale), 0);
+});

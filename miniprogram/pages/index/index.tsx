@@ -19,11 +19,12 @@ import styles from './index.module.scss';
 const PAGE_SIZE = 20;
 
 /** 顶部排序 Tab 配置
- * 最新 / 播放量 / 弹幕 / 时长 / 评分 共用同一种切换逻辑：点同一按钮在 asc↔desc 间切换。
+ * 最热 / 播放量 / 弹幕 / 时长 / 评分 共用同一种切换逻辑：点同一按钮在 asc↔desc 间切换。
+ * 「最热」按近期日增（趋势分）排名，没有日增数据的老视频按发布时间跟在后面；
  * 「评分」走全局评分（global_score），受当前用户在「评分」页设置的权重影响，与卡片角标一致。
  */
 const SORT_TABS: { key: ListSort; label: string }[] = [
-  { key: 'publish_time', label: '最新' },
+  { key: 'trend_desc', label: '最热' },
   { key: 'play_count_desc', label: '播放量' },
   { key: 'danmaku_count_desc', label: '弹幕' },
   { key: 'duration_desc', label: '时长' },
@@ -48,7 +49,7 @@ function sortGroup(key: ListSort): string | null {
 }
 
 const IndexPage: React.FC = () => {
-  const [sortBy, setSortBy] = useState<ListSort>('publish_time');
+  const [sortBy, setSortBy] = useState<ListSort>('trend_desc');
   const [category, setCategory] = useState('');
 
   const { list, loading, loadingMore, hasMore, load, handleLoadMore } = usePagination<Animation>(

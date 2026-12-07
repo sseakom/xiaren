@@ -6,7 +6,6 @@ import { fuzzyScore } from '@/utils/fuzzy';
 import {
   computeGlobalScore,
   normalizeWeights,
-  normalizeGrowthMix,
   parseWeights,
   buildMetricScale,
   MetricScale,
@@ -14,7 +13,7 @@ import {
   DEFAULT_SCORE_WEIGHTS,
   DEFAULT_GROWTH_MIX,
   SCORE_WEIGHTS_STORAGE_KEY,
-  GROWTH_MIX_STORAGE_KEY,
+  trendScoreOf,
 } from '@/utils/scoreWeight';
 
 const DATASET_STORAGE_KEY = 'animations_dataset_payload_v1';
@@ -66,7 +65,8 @@ type DatasetListSort =
   | 'score_asc'
   | 'score_desc'
   | 'global_score_desc'
-  | 'global_score_asc';
+  | 'global_score_asc'
+  | 'trend_desc';
 
 /** 按全局评分排序的比较器；需要 scale、权重与日增占比 */
 function compareByGlobalScore(
@@ -166,6 +166,19 @@ function toAnimation(item: AnimationSnapshot, globalScore?: number, popularityPa
   };
 }
 
+/**
+ * 首页「最热」：有趋势分（近期有增长）的按趋势分倒序排前面，
+ * 没有日增数据的老视频按发布时间倒序跟在后面兜底，保证列表不会突然变短。
+ */
+function compareByTrend(a: AnimationSnapshot, b: AnimationSnapshot, scale: MetricScale): number {
+  const ta = trendScoreOf(a, scale);
+  const tb = trendScoreOf(b, scale);
+  if (ta > 0 && tb > 0) return tb - ta;
+  if (ta > 0) return -1;
+  if (tb > 0) return 1;
+  return new Date(b.publish_time).getTime() - new Date(a.publish_time).getTime();
+}
+
 function compareBySort(a: AnimationSnapshot, b: AnimationSnapshot, sortBy: DatasetListSort) {
   switch (sortBy) {
     case 'play_count_asc':
@@ -227,15 +240,13 @@ class AnimationDatasetServiceImpl {
   private syncing = false;
   /** 用户自定义权重（本地存储） */
   private weights: ScoreWeights = { ...DEFAULT_SCORE_WEIGHTS };
-  /** 日增占比（0-100 整数）；与 weights 一起决定全局评分 */
-  private growthMix: number = DEFAULT_GROWTH_MIX * 100;
   private weightsLoaded = false;
-  /** 全局评分缓存：key=bvid → 评分结果；scale / weights / growthMix 变化时整体重建 */
+  /** 全局评分缓存：key=bvid → 评分结果；scale / weights 变化时整体重建 */
   private globalScoreMap = new Map<string, { total: number; popularityPart: number }>();
   private globalScoreScale: MetricScale = { play: 0, like: 0, danmaku: 0 };
   private globalScoreDirty = true;
 
-  /** 读取本地权重与日增占比；非法/缺失时用默认值（惰性，只读一次） */
+  /** 读取本地权重；非法/缺失时用默认值（惰性，只读一次） */
   private ensureWeightsLoaded() {
     if (this.weightsLoaded) return;
     this.weightsLoaded = true;
@@ -245,42 +256,12 @@ class AnimationDatasetServiceImpl {
       console.warn('[AnimationDataset] 读取评分权重失败', err);
       this.weights = { ...DEFAULT_SCORE_WEIGHTS };
     }
-    try {
-      this.growthMix = normalizeGrowthMix(Taro.getStorageSync(GROWTH_MIX_STORAGE_KEY)) * 100;
-    } catch (err) {
-      console.warn('[AnimationDataset] 读取日增占比失败', err);
-      this.growthMix = DEFAULT_GROWTH_MIX * 100;
-    }
   }
 
   /** 当前权重（归一化后，三项之和为 100） */
   getWeights(): ScoreWeights {
     this.ensureWeightsLoaded();
     return { ...this.weights };
-  }
-
-  /** 当前日增占比（0-100 整数） */
-  getGrowthMix(): number {
-    this.ensureWeightsLoaded();
-    return Math.round(this.growthMix);
-  }
-
-  /**
-   * 保存日增占比并持久化；收敛到 0-100 后写入，清空评分缓存并广播事件。
-   * 返回收敛后的值（UI 可直接回显）。
-   */
-  setGrowthMix(value: number): number {
-    this.ensureWeightsLoaded();
-    const next = Math.round(normalizeGrowthMix(value) * 100);
-    this.growthMix = next;
-    this.globalScoreDirty = true;
-    try {
-      Taro.setStorageSync(GROWTH_MIX_STORAGE_KEY, next);
-    } catch (err) {
-      console.warn('[AnimationDataset] 保存日增占比失败', err);
-    }
-    Taro.eventCenter.trigger(EVENT_SCORE_WEIGHTS_CHANGED);
-    return next;
   }
 
   /**
@@ -301,9 +282,8 @@ class AnimationDatasetServiceImpl {
     return { ...normalized };
   }
 
-  /** 重置为默认权重与默认日增占比 */
+  /** 重置为默认权重 */
   resetWeights(): ScoreWeights {
-    this.setGrowthMix(DEFAULT_GROWTH_MIX * 100);
     return this.setWeights({ ...DEFAULT_SCORE_WEIGHTS });
   }
 
@@ -315,7 +295,7 @@ class AnimationDatasetServiceImpl {
     this.globalScoreScale = buildMetricScale(this.list);
     this.globalScoreMap.clear();
     this.list.forEach((item) => {
-      const r = computeGlobalScore(item, this.weights, this.globalScoreScale, this.growthMix);
+      const r = computeGlobalScore(item, this.weights, this.globalScoreScale);
       this.globalScoreMap.set(item.bvid, { total: r.total, popularityPart: r.popularityPart });
     });
   }
@@ -471,15 +451,36 @@ class AnimationDatasetServiceImpl {
     this.rebuildGlobalScores();
     const weights = this.weights;
     const scale = this.globalScoreScale;
-    const growthMix = this.growthMix;
     const filtered = this.list
       .filter((item) => matchListCategory(item, category))
       .sort((a, b) => {
+        if (sortBy === 'trend_desc') return compareByTrend(a, b, scale);
         if (isGlobalScoreSort(sortBy)) {
-          return compareByGlobalScore(a, b, scale, weights, sortBy === 'global_score_asc' ? 'asc' : 'desc', growthMix);
+          return compareByGlobalScore(a, b, scale, weights, sortBy === 'global_score_asc' ? 'asc' : 'desc');
         }
         return compareBySort(a, b, sortBy);
       });
+    const start = page * pageSize;
+    const sliced = filtered.slice(start, start + pageSize).map((item) => this.toAnimationWithScore(item));
+    return { list: sliced, total: filtered.length };
+  }
+
+  /**
+   * 热度榜：只按三项日增（播放 0.5 / 点赞 0.3 / 弹幕 0.2）排名，不看存量与打分。
+   * 没有日增数据的条目不上榜（当前快照约 216 条有增量）。
+   */
+  async trendingPage(
+    page = 0,
+    pageSize = 20,
+    category = '',
+  ): Promise<ListResult<Animation>> {
+    await this.ensureReady();
+    this.rebuildGlobalScores();
+    const scale = this.globalScoreScale;
+    const filtered = this.list
+      .filter((item) => matchListCategory(item, category))
+      .filter((item) => trendScoreOf(item, scale) > 0)
+      .sort((a, b) => trendScoreOf(b, scale) - trendScoreOf(a, scale));
     const start = page * pageSize;
     const sliced = filtered.slice(start, start + pageSize).map((item) => this.toAnimationWithScore(item));
     return { list: sliced, total: filtered.length };
@@ -508,7 +509,6 @@ class AnimationDatasetServiceImpl {
     this.rebuildGlobalScores();
     const weights = this.weights;
     const scale = this.globalScoreScale;
-    const growthMix = this.growthMix;
     const scored = this.list
       .filter((item) => hasSearchCategory(item, category))
       .map((item) => ({ item, score: buildSearchScore(item, trimmedKeyword) }))
@@ -516,7 +516,7 @@ class AnimationDatasetServiceImpl {
 
     // 有 sortBy 时按指定字段排序，否则保持 fuzzyScore 相关度排序
     if (isGlobalScoreSort(sortBy)) {
-      scored.sort((a, b) => compareByGlobalScore(a.item, b.item, scale, weights, sortBy === 'global_score_asc' ? 'asc' : 'desc', growthMix));
+      scored.sort((a, b) => compareByGlobalScore(a.item, b.item, scale, weights, sortBy === 'global_score_asc' ? 'asc' : 'desc'));
     } else if (sortBy) {
       scored.sort((a, b) => compareBySort(a.item, b.item, sortBy));
     } else {
@@ -567,7 +567,6 @@ class AnimationDatasetServiceImpl {
     this.rebuildGlobalScores();
     const weights = this.weights;
     const scale = this.globalScoreScale;
-    const growthMix = this.growthMix;
     const includeZero = options.includeZero !== false;
     const filtered = this.list
       .filter((item) => matchListCategory(item, category))
@@ -575,7 +574,7 @@ class AnimationDatasetServiceImpl {
         if (includeZero) return true;
         return (this.globalScoreMap.get(item.bvid)?.total || 0) > 0;
       })
-      .sort((a, b) => compareByGlobalScore(a, b, scale, weights, 'desc', growthMix));
+      .sort((a, b) => compareByGlobalScore(a, b, scale, weights, 'desc'));
     const start = page * pageSize;
     const sliced = filtered.slice(start, start + pageSize).map((item) => this.toAnimationWithScore(item));
     return { list: sliced, total: filtered.length };
