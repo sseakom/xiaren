@@ -13,6 +13,7 @@
  * 用法：
  *   node scripts/deploy.js                          # 上传体验版 + 全部云函数
  *   node scripts/deploy.js code [版本号] [robot]     # 只上传体验版（版本号/robot 可选，默认取 package.json / robot=1）
+ *   node scripts/deploy.js preview [desc=备注]       # 生成预览二维码，备注可自定义（不传则用「预览 v<ver>」）
  *   node scripts/deploy.js cloud                    # 上传全部云函数
  *   node scripts/deploy.js cloud rating             # 只上传指定云函数
  *
@@ -89,7 +90,11 @@ async function uploadCode(project, ver, robot) {
 async function previewCode(project, ver, robot) {
   const { branch, hash } = gitInfo()
   const gitPart = branch || hash ? `${branch ? branch + '@' : ''}${hash}` : ''
-  const desc = `预览 v${ver || ''}${gitPart ? ' ' + gitPart : ''} ${new Date().toLocaleString('zh-CN')}`
+  // 备注优先级：命令行 desc=xxx > 默认「预览 v<ver> <git> <时间>」
+  const customDesc = typeof ver === 'string' && ver.startsWith('desc=') ? ver.slice(5) : ''
+  const desc = customDesc
+    ? `${customDesc} ${gitPart} ${new Date().toLocaleString('zh-CN')}`
+    : `预览 v${ver || ''}${gitPart ? ' ' + gitPart : ''} ${new Date().toLocaleString('zh-CN')}`
   const opts = { project, desc, setting: { es6: false, minify: true }, qrcodeFormat: 'image', qrcodeOutputDest: path.resolve(ROOT, 'preview-qrcode.png') }
   if (robot) opts.robot = Number(robot)
   const result = await ci.preview(opts)
