@@ -10,6 +10,9 @@ import {
   RATING_WEIGHT,
   POPULARITY_WEIGHT,
   STOCK_MIX,
+  DEFAULT_GROWTH_MIX,
+  normalizeGrowthMix,
+  blendMetric,
   MetricScale,
 } from '@/utils/scoreWeight';
 
@@ -225,3 +228,120 @@ test('日增与存量按 STOCK_MIX 混合', testGrowthBlendsWithStock);
 test('高日增可反超更大存量', testGrowthLetsRisingOutrankBigger);
 test('无 growth 数据时退化为纯存量', testNoGrowthDataFallsBackToStockOnly);
 test('growth=0 与无 growth 字段热度一致', testPartialGrowthDataDoesNotPenalizeColdVideos);
+
+// ===== 日增占比（growthMix）可调 =====
+
+function testGrowthMixZeroIsStockOnly() {
+  // growthMix = 0 → 完全忽略日增，两条存量相同的视频热度一致
+  const scale = buildMetricScale([
+    { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 100, like_growth: 0, danmaku_growth: 0 },
+    { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 0, like_growth: 0, danmaku_growth: 0 },
+  ]);
+  const hot = computeGlobalScore(
+    { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 100, score: 5 },
+    { play: 100, like: 0, danmaku: 0 }, scale, 0,
+  );
+  const cold = computeGlobalScore(
+    { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 0, score: 5 },
+    { play: 100, like: 0, danmaku: 0 }, scale, 0,
+  );
+  assert.equal(hot.popularityPart, 10);
+  assert.equal(cold.popularityPart, 10);
+}
+
+function testGrowthMixHundredIgnoresStock() {
+  // growthMix = 100 → 完全看增速：存量很大但增速为 0 的，热度为 0
+  const scale = buildMetricScale([
+    { play_count: 2000000, like_count: 0, danmaku_count: 0, play_growth: 100, like_growth: 0, danmaku_growth: 0 },
+    { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 10000, like_growth: 0, danmaku_growth: 0 },
+  ]);
+  const bigButCold = computeGlobalScore(
+    { play_count: 2000000, like_count: 0, danmaku_count: 0, play_growth: 100, score: 5 },
+    { play: 100, like: 0, danmaku: 0 }, scale, 100,
+  );
+  assert.equal(bigButCold.popularityPart, Number((10 * Math.log1p(100) / Math.log1p(10000)).toFixed(1)));
+  const topRising = computeGlobalScore(
+    { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 10000, score: 5 },
+    { play: 100, like: 0, danmaku: 0 }, scale, 100,
+  );
+  assert.equal(topRising.popularityPart, 10);
+}
+
+function testGrowthMixChangesRanking() {
+  // 同一批数据：看存量时 A 前，看增速时 B 前
+  const a = { play_count: 2000000, like_count: 0, danmaku_count: 0, play_growth: 100, score: 5 };
+  const b = { play_count: 1000000, like_count: 0, danmaku_count: 0, play_growth: 10000, score: 5 };
+  const scale = buildMetricScale([a, b]);
+  const w = { play: 100, like: 0, danmaku: 0 };
+  const stockOnly = computeGlobalScore(a, w, scale, 0).total - computeGlobalScore(b, w, scale, 0).total;
+  const growthOnly = computeGlobalScore(a, w, scale, 100).total - computeGlobalScore(b, w, scale, 100).total;
+  assert.ok(stockOnly > 0, `看存量时 A 应更高，diff=${stockOnly}`);
+  assert.ok(growthOnly < 0, `看增速时 B 应更高，diff=${growthOnly}`);
+}
+
+function testGrowthMixDefaultMatchesLegacy() {
+  // 不传 growthMix 与显式传 50 结果一致（向后兼容）
+  const item = { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 100, score: 5 };
+  const scale = buildMetricScale([
+    item,
+    { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 0, like_growth: 0, danmaku_growth: 0 },
+  ]);
+  const implicit = computeGlobalScore(item, { play: 100, like: 0, danmaku: 0 }, scale);
+  const explicit = computeGlobalScore(item, { play: 100, like: 0, danmaku: 0 }, scale, DEFAULT_GROWTH_MIX * 100);
+  assert.equal(implicit.popularityPart, explicit.popularityPart);
+}
+
+function testGrowthMixOutOfRangeIsClamped() {
+  const item = { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 100, score: 5 };
+  const scale = buildMetricScale([
+    item,
+    { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 0, like_growth: 0, danmaku_growth: 0 },
+  ]);
+  const w = { play: 100, like: 0, danmaku: 0 };
+  const over = computeGlobalScore(item, w, scale, 999);
+  const full = computeGlobalScore(item, w, scale, 100);
+  const under = computeGlobalScore(item, w, scale, -5);
+  const zero = computeGlobalScore(item, w, scale, 0);
+  assert.equal(over.popularityPart, full.popularityPart);
+  assert.equal(under.popularityPart, zero.popularityPart);
+}
+
+function testGrowthMixNoGrowthDataStillStockOnly() {
+  // 没有任何 growth 字段时，无论 growthMix 多大都退化为纯存量（不砍半）
+  const items = [
+    { play_count: 1000, like_count: 0, danmaku_count: 0, score: 5 },
+    { play_count: 500, like_count: 0, danmaku_count: 0, score: 5 },
+  ];
+  const scale = buildMetricScale(items);
+  const r0 = computeGlobalScore(items[0], { play: 100, like: 0, danmaku: 0 }, scale, 0);
+  const r100 = computeGlobalScore(items[0], { play: 100, like: 0, danmaku: 0 }, scale, 100);
+  assert.equal(r0.popularityPart, 10);
+  assert.equal(r100.popularityPart, 10);
+}
+
+function testNormalizeGrowthMix() {
+  assert.equal(normalizeGrowthMix(undefined), DEFAULT_GROWTH_MIX);
+  assert.equal(normalizeGrowthMix('abc'), DEFAULT_GROWTH_MIX);
+  assert.equal(normalizeGrowthMix(null), DEFAULT_GROWTH_MIX);
+  assert.equal(normalizeGrowthMix(''), DEFAULT_GROWTH_MIX); // Taro storage 空值
+  assert.equal(normalizeGrowthMix('30'), 0.3);
+  assert.equal(normalizeGrowthMix(150), 1);
+  assert.equal(normalizeGrowthMix(-1), 0);
+}
+
+function testBlendMetricMix() {
+  // 直接验证 blendMetric 线性混合
+  const s = blendMetric(100, 100, 0, 100, 0.25);
+  assert.equal(s, 0.75);
+  const g = blendMetric(0, 100, 100, 100, 0.25);
+  assert.equal(g, 0.25);
+}
+
+test('growthMix=0 → 纯存量', testGrowthMixZeroIsStockOnly);
+test('growthMix=100 → 纯日增', testGrowthMixHundredIgnoresStock);
+test('growthMix 会改变排序', testGrowthMixChangesRanking);
+test('不传 growthMix 与 50 一致（向后兼容）', testGrowthMixDefaultMatchesLegacy);
+test('growthMix 越界被收敛', testGrowthMixOutOfRangeIsClamped);
+test('无 growth 数据时 growthMix 无效、仍为纯存量', testGrowthMixNoGrowthDataStillStockOnly);
+test('normalizeGrowthMix 收敛与回退', testNormalizeGrowthMix);
+test('blendMetric 线性混合', testBlendMetricMix);

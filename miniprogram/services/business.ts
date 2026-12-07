@@ -144,9 +144,19 @@ export const AnimationService = {
     return AnimationDatasetService.setWeights(next);
   },
 
-  /** 恢复默认评分权重 */
+  /** 恢复默认评分权重（含默认日增占比） */
   resetScoreWeights(): ScoreWeights {
     return AnimationDatasetService.resetWeights();
+  },
+
+  /** 当前热度里的日增占比（0-100）；纯本地，不走云函数 */
+  getGrowthMix(): number {
+    return AnimationDatasetService.getGrowthMix();
+  },
+
+  /** 保存日增占比；返回收敛后的值（0-100），并广播 EVENT_SCORE_WEIGHTS_CHANGED */
+  setGrowthMix(value: number): number {
+    return AnimationDatasetService.setGrowthMix(value);
   },
 };
 

@@ -4,7 +4,16 @@ import Taro, { useShareAppMessage, useReachBottom } from '@tarojs/taro';
 import { Animation } from '@/types';
 import { AnimationService } from '@/services/business';
 import { EVENT_SCORE_WEIGHTS_CHANGED, EVENT_DATASET_UPDATED } from '@/services/animationDataset';
-import { ScoreWeights, MetricKey, METRIC_META, RATING_WEIGHT, POPULARITY_WEIGHT } from '@/utils/scoreWeight';
+import {
+  ScoreWeights,
+  MetricKey,
+  METRIC_META,
+  RATING_WEIGHT,
+  POPULARITY_WEIGHT,
+  DEFAULT_GROWTH_MIX,
+  GROWTH_MIX_MIN,
+  GROWTH_MIX_MAX,
+} from '@/utils/scoreWeight';
 import { goDetail } from '@/utils/nav';
 import { usePagination } from '@/hooks/usePagination';
 import { toastError } from '@/utils/error';
@@ -28,6 +37,15 @@ const PRESETS: { label: string; weights: ScoreWeights }[] = [
   { label: '看弹幕', weights: { play: 15, like: 15, danmaku: 70 } },
 ];
 
+/** 日增占比的状态文案：0 = 只看存量，100 = 只看增速 */
+function growthMixLabel(pct: number): string {
+  if (pct <= 10) return '只看存量';
+  if (pct >= 90) return '只看增速';
+  if (pct >= 60) return '偏增速';
+  if (pct <= 40) return '偏存量';
+  return '存量增速均衡';
+}
+
 function medalOf(rank: number): string {
   if (rank === 1) return '🥇';
   if (rank === 2) return '🥈';
@@ -37,6 +55,8 @@ function medalOf(rank: number): string {
 
 const RatingPage: React.FC = () => {
   const [weights, setWeights] = useState<ScoreWeights>(() => ({ play: 34, like: 33, danmaku: 33 }));
+  /** 日增占比（0-100）：热度里「增速」相对「存量」的比重 */
+  const [growthMix, setGrowthMix] = useState<number>(DEFAULT_GROWTH_MIX * 100);
   const [category, setCategory] = useState('');
   /** 滑块拖动中：禁止列表重排，松手后再应用 */
   const [dragging, setDragging] = useState(false);
@@ -58,6 +78,7 @@ const RatingPage: React.FC = () => {
   // 首次进入读取本地权重
   useEffect(() => {
     setWeights(AnimationService.getScoreWeights());
+    setGrowthMix(AnimationService.getGrowthMix());
   }, []);
 
   // 权重变化 → 列表按新全局评分重排；数据集后台更新也刷新
@@ -106,12 +127,25 @@ const RatingPage: React.FC = () => {
     });
   }, []);
 
+  /** 日增滑块拖动中：只预览 */
+  const onGrowthSlide = useCallback((value: number) => {
+    setDragging(true);
+    setGrowthMix(value);
+  }, []);
+
+  /** 日增滑块松手：落盘并触发重排 */
+  const onGrowthSlideEnd = useCallback((value: number) => {
+    setDragging(false);
+    setGrowthMix(AnimationService.setGrowthMix(value));
+  }, []);
+
   const onPreset = useCallback((preset: ScoreWeights) => {
     setWeights(AnimationService.setScoreWeights(preset));
   }, []);
 
   const onReset = useCallback(() => {
     setWeights(AnimationService.resetScoreWeights());
+    setGrowthMix(AnimationService.getGrowthMix());
   }, []);
 
   const onSwitchCategory = useCallback((cat: string) => {
@@ -173,11 +207,42 @@ const RatingPage: React.FC = () => {
         </View>
       ))}
 
+      <View className={styles.growthDivider} />
+
+      <View className={styles.sliderRow}>
+        <View className={styles.sliderLabel}>
+          <View className={styles.sliderNameWrap}>
+            <Text className={styles.sliderName}>热度趋势</Text>
+            <Text className={styles.sliderHint}>日增占比</Text>
+          </View>
+          <Text className={`${styles.sliderValue} ${dragging ? styles.sliderValueActive : ''}`}>
+            {growthMixLabel(growthMix)} · {Math.round(growthMix)}%
+          </Text>
+        </View>
+        <Slider
+          className={styles.slider}
+          min={GROWTH_MIX_MIN}
+          max={GROWTH_MIX_MAX}
+          step={1}
+          value={Math.round(growthMix)}
+          activeColor="#28b894"
+          backgroundColor="#eeeeee"
+          block-size={20}
+          block-color="#28b894"
+          onChanging={(e: { detail: { value: number } }) => onGrowthSlide(Number(e.detail.value))}
+          onChange={(e: { detail: { value: number } }) => onGrowthSlideEnd(Number(e.detail.value))}
+        />
+        <View className={styles.growthScale}>
+          <Text className={styles.growthScaleText}>只看累计存量</Text>
+          <Text className={styles.growthScaleText}>只看近期增速</Text>
+        </View>
+      </View>
+
       <Text className={styles.weightTip}>
-        热度 = 播放量·点赞·弹幕按上述比例合成；权重会影响你在全站看到的所有评分（首页、搜索、详情同步生效），只保存在本机。
+        热度 = 播放量·点赞·弹幕按上述比例合成，每项再按「存量 / 日增」混合；权重会影响你在全站看到的所有评分（首页、搜索、详情同步生效），只保存在本机。
       </Text>
     </View>
-  ), [weights, dragging, onSlide, onSlideEnd, onPreset, onReset]);
+  ), [weights, growthMix, dragging, onSlide, onSlideEnd, onGrowthSlide, onGrowthSlideEnd, onPreset, onReset]);
 
   return (
     <View className={styles.pageRating}>

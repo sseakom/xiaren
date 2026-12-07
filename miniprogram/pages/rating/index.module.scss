@@ -105,6 +105,37 @@
   margin: $spacing-xs 0 0;
 }
 
+/* ===== 热度趋势（日增占比） ===== */
+.growthDivider {
+  height: 1rpx;
+  background: $color-divider;
+  margin: $spacing-md 0 $spacing-xs;
+}
+
+.sliderNameWrap {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.sliderHint {
+  margin-left: $spacing-xs;
+  font-size: $font-size-xs;
+  color: $color-text-tertiary;
+}
+
+.growthScale {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 2rpx;
+}
+
+.growthScaleText {
+  font-size: $font-size-xs;
+  color: $color-text-tertiary;
+  line-height: $line-height-normal;
+}
+
 .weightTip {
   display: block;
   margin-top: $spacing-sm;

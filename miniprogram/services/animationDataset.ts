@@ -6,12 +6,15 @@ import { fuzzyScore } from '@/utils/fuzzy';
 import {
   computeGlobalScore,
   normalizeWeights,
+  normalizeGrowthMix,
   parseWeights,
   buildMetricScale,
   MetricScale,
   ScoreWeights,
   DEFAULT_SCORE_WEIGHTS,
+  DEFAULT_GROWTH_MIX,
   SCORE_WEIGHTS_STORAGE_KEY,
+  GROWTH_MIX_STORAGE_KEY,
 } from '@/utils/scoreWeight';
 
 const DATASET_STORAGE_KEY = 'animations_dataset_payload_v1';
@@ -65,17 +68,18 @@ type DatasetListSort =
   | 'global_score_desc'
   | 'global_score_asc';
 
-/** 按全局评分排序的比较器；需要 scale 与权重 */
+/** 按全局评分排序的比较器；需要 scale、权重与日增占比 */
 function compareByGlobalScore(
   a: AnimationSnapshot,
   b: AnimationSnapshot,
   scale: MetricScale,
   weights: ScoreWeights,
   direction: 'asc' | 'desc' = 'desc',
+  growthMixPct: number = DEFAULT_GROWTH_MIX * 100,
 ) {
   const diff =
-    computeGlobalScore(b, weights, scale).total -
-    computeGlobalScore(a, weights, scale).total;
+    computeGlobalScore(b, weights, scale, growthMixPct).total -
+    computeGlobalScore(a, weights, scale, growthMixPct).total;
   return direction === 'desc' ? diff : -diff;
 }
 
@@ -223,13 +227,15 @@ class AnimationDatasetServiceImpl {
   private syncing = false;
   /** 用户自定义权重（本地存储） */
   private weights: ScoreWeights = { ...DEFAULT_SCORE_WEIGHTS };
+  /** 日增占比（0-100 整数）；与 weights 一起决定全局评分 */
+  private growthMix: number = DEFAULT_GROWTH_MIX * 100;
   private weightsLoaded = false;
-  /** 全局评分缓存：key=bvid → 评分结果；scale 或 weights 变化时整体重建 */
+  /** 全局评分缓存：key=bvid → 评分结果；scale / weights / growthMix 变化时整体重建 */
   private globalScoreMap = new Map<string, { total: number; popularityPart: number }>();
   private globalScoreScale: MetricScale = { play: 0, like: 0, danmaku: 0 };
   private globalScoreDirty = true;
 
-  /** 读取本地权重；非法/缺失时用默认值（惰性，只读一次） */
+  /** 读取本地权重与日增占比；非法/缺失时用默认值（惰性，只读一次） */
   private ensureWeightsLoaded() {
     if (this.weightsLoaded) return;
     this.weightsLoaded = true;
@@ -239,12 +245,42 @@ class AnimationDatasetServiceImpl {
       console.warn('[AnimationDataset] 读取评分权重失败', err);
       this.weights = { ...DEFAULT_SCORE_WEIGHTS };
     }
+    try {
+      this.growthMix = normalizeGrowthMix(Taro.getStorageSync(GROWTH_MIX_STORAGE_KEY)) * 100;
+    } catch (err) {
+      console.warn('[AnimationDataset] 读取日增占比失败', err);
+      this.growthMix = DEFAULT_GROWTH_MIX * 100;
+    }
   }
 
   /** 当前权重（归一化后，三项之和为 100） */
   getWeights(): ScoreWeights {
     this.ensureWeightsLoaded();
     return { ...this.weights };
+  }
+
+  /** 当前日增占比（0-100 整数） */
+  getGrowthMix(): number {
+    this.ensureWeightsLoaded();
+    return Math.round(this.growthMix);
+  }
+
+  /**
+   * 保存日增占比并持久化；收敛到 0-100 后写入，清空评分缓存并广播事件。
+   * 返回收敛后的值（UI 可直接回显）。
+   */
+  setGrowthMix(value: number): number {
+    this.ensureWeightsLoaded();
+    const next = Math.round(normalizeGrowthMix(value) * 100);
+    this.growthMix = next;
+    this.globalScoreDirty = true;
+    try {
+      Taro.setStorageSync(GROWTH_MIX_STORAGE_KEY, next);
+    } catch (err) {
+      console.warn('[AnimationDataset] 保存日增占比失败', err);
+    }
+    Taro.eventCenter.trigger(EVENT_SCORE_WEIGHTS_CHANGED);
+    return next;
   }
 
   /**
@@ -265,8 +301,9 @@ class AnimationDatasetServiceImpl {
     return { ...normalized };
   }
 
-  /** 重置为默认权重 */
+  /** 重置为默认权重与默认日增占比 */
   resetWeights(): ScoreWeights {
+    this.setGrowthMix(DEFAULT_GROWTH_MIX * 100);
     return this.setWeights({ ...DEFAULT_SCORE_WEIGHTS });
   }
 
@@ -278,7 +315,7 @@ class AnimationDatasetServiceImpl {
     this.globalScoreScale = buildMetricScale(this.list);
     this.globalScoreMap.clear();
     this.list.forEach((item) => {
-      const r = computeGlobalScore(item, this.weights, this.globalScoreScale);
+      const r = computeGlobalScore(item, this.weights, this.globalScoreScale, this.growthMix);
       this.globalScoreMap.set(item.bvid, { total: r.total, popularityPart: r.popularityPart });
     });
   }
@@ -434,11 +471,12 @@ class AnimationDatasetServiceImpl {
     this.rebuildGlobalScores();
     const weights = this.weights;
     const scale = this.globalScoreScale;
+    const growthMix = this.growthMix;
     const filtered = this.list
       .filter((item) => matchListCategory(item, category))
       .sort((a, b) => {
         if (isGlobalScoreSort(sortBy)) {
-          return compareByGlobalScore(a, b, scale, weights, sortBy === 'global_score_asc' ? 'asc' : 'desc');
+          return compareByGlobalScore(a, b, scale, weights, sortBy === 'global_score_asc' ? 'asc' : 'desc', growthMix);
         }
         return compareBySort(a, b, sortBy);
       });
@@ -470,6 +508,7 @@ class AnimationDatasetServiceImpl {
     this.rebuildGlobalScores();
     const weights = this.weights;
     const scale = this.globalScoreScale;
+    const growthMix = this.growthMix;
     const scored = this.list
       .filter((item) => hasSearchCategory(item, category))
       .map((item) => ({ item, score: buildSearchScore(item, trimmedKeyword) }))
@@ -477,7 +516,7 @@ class AnimationDatasetServiceImpl {
 
     // 有 sortBy 时按指定字段排序，否则保持 fuzzyScore 相关度排序
     if (isGlobalScoreSort(sortBy)) {
-      scored.sort((a, b) => compareByGlobalScore(a.item, b.item, scale, weights, sortBy === 'global_score_asc' ? 'asc' : 'desc'));
+      scored.sort((a, b) => compareByGlobalScore(a.item, b.item, scale, weights, sortBy === 'global_score_asc' ? 'asc' : 'desc', growthMix));
     } else if (sortBy) {
       scored.sort((a, b) => compareBySort(a.item, b.item, sortBy));
     } else {
@@ -528,6 +567,7 @@ class AnimationDatasetServiceImpl {
     this.rebuildGlobalScores();
     const weights = this.weights;
     const scale = this.globalScoreScale;
+    const growthMix = this.growthMix;
     const includeZero = options.includeZero !== false;
     const filtered = this.list
       .filter((item) => matchListCategory(item, category))
@@ -535,7 +575,7 @@ class AnimationDatasetServiceImpl {
         if (includeZero) return true;
         return (this.globalScoreMap.get(item.bvid)?.total || 0) > 0;
       })
-      .sort((a, b) => compareByGlobalScore(a, b, scale, weights));
+      .sort((a, b) => compareByGlobalScore(a, b, scale, weights, 'desc', growthMix));
     const start = page * pageSize;
     const sliced = filtered.slice(start, start + pageSize).map((item) => this.toAnimationWithScore(item));
     return { list: sliced, total: filtered.length };
