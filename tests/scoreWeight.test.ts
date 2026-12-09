@@ -164,10 +164,10 @@ function testGrowthBlendsWithStock() {
     { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 0, score: 5 },
     { play: 100, like: 0, danmaku: 0 }, scale,
   );
-  // 存量都是 top1 → norm = STOCK_MIX × 1 + (1 - STOCK_MIX) × {1|0}
+  // 2026-12-09 起日增不进评分：存量相同、日增不同 → 热度与总分完全一致
   assert.equal(hot.popularityPart, 10);
-  assert.equal(cold.popularityPart, Math.round(STOCK_MIX * 100) / 10);
-  assert.ok(hot.total > cold.total, `hot=${hot.total} cold=${cold.total}`);
+  assert.equal(cold.popularityPart, 10);
+  assert.equal(hot.total, cold.total);
 }
 
 function testGrowthLetsRisingOutrankBigger() {
@@ -184,7 +184,8 @@ function testGrowthLetsRisingOutrankBigger() {
     { play_count: 2000000, like_count: 0, danmaku_count: 0, play_growth: 100, like_growth: 0, danmaku_growth: 0 },
     { play: 100, like: 0, danmaku: 0 }, scale,
   );
-  assert.ok(rising.popularityPart > bigButCold.popularityPart,
+  // 日增不进评分：存量更大的那条热度更高，日增 10 倍也翻不了盘
+  assert.ok(bigButCold.popularityPart > rising.popularityPart,
     `rising=${rising.popularityPart} bigButCold=${bigButCold.popularityPart}`);
 }
 
@@ -250,7 +251,7 @@ function testGrowthMixZeroIsStockOnly() {
 }
 
 function testGrowthMixHundredIgnoresStock() {
-  // growthMix = 100 → 完全看增速：存量很大但增速为 0 的，热度为 0
+  // 2026-12-09 起 growthMix 不再参与评分：传 100 也不会变成纯日增，仍按存量算
   const scale = buildMetricScale([
     { play_count: 2000000, like_count: 0, danmaku_count: 0, play_growth: 100, like_growth: 0, danmaku_growth: 0 },
     { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 10000, like_growth: 0, danmaku_growth: 0 },
@@ -259,16 +260,16 @@ function testGrowthMixHundredIgnoresStock() {
     { play_count: 2000000, like_count: 0, danmaku_count: 0, play_growth: 100, score: 5 },
     { play: 100, like: 0, danmaku: 0 }, scale, 100,
   );
-  assert.equal(bigButCold.popularityPart, Number((10 * Math.log1p(100) / Math.log1p(10000)).toFixed(1)));
-  const topRising = computeGlobalScore(
+  assert.equal(bigButCold.popularityPart, 10); // 存量 top1 → 满分
+  const smallButRising = computeGlobalScore(
     { play_count: 1000, like_count: 0, danmaku_count: 0, play_growth: 10000, score: 5 },
     { play: 100, like: 0, danmaku: 0 }, scale, 100,
   );
-  assert.equal(topRising.popularityPart, 10);
+  assert.ok(smallButRising.popularityPart < bigButCold.popularityPart);
 }
 
-function testGrowthMixChangesRanking() {
-  // 同一批数据：看存量时 A 前，看增速时 B 前
+function testGrowthMixDoesNotChangeRanking() {
+  // 2026-12-09 起日增不进评分：growthMix 传 0 或 100，排序都只看存量
   const a = { play_count: 2000000, like_count: 0, danmaku_count: 0, play_growth: 100, score: 5 };
   const b = { play_count: 1000000, like_count: 0, danmaku_count: 0, play_growth: 10000, score: 5 };
   const scale = buildMetricScale([a, b]);
@@ -276,7 +277,7 @@ function testGrowthMixChangesRanking() {
   const stockOnly = computeGlobalScore(a, w, scale, 0).total - computeGlobalScore(b, w, scale, 0).total;
   const growthOnly = computeGlobalScore(a, w, scale, 100).total - computeGlobalScore(b, w, scale, 100).total;
   assert.ok(stockOnly > 0, `看存量时 A 应更高，diff=${stockOnly}`);
-  assert.ok(growthOnly < 0, `看增速时 B 应更高，diff=${growthOnly}`);
+  assert.equal(growthOnly, stockOnly, 'growthMix 不应再影响评分');
 }
 
 function testGrowthMixDefaultMatchesLegacy() {
@@ -339,7 +340,7 @@ function testBlendMetricMix() {
 
 test('growthMix=0 → 纯存量', testGrowthMixZeroIsStockOnly);
 test('growthMix=100 → 纯日增', testGrowthMixHundredIgnoresStock);
-test('growthMix 会改变排序', testGrowthMixChangesRanking);
+test('growthMix 不再改变评分排序（日增不进评分）', testGrowthMixDoesNotChangeRanking);
 test('不传 growthMix 与 50 一致（向后兼容）', testGrowthMixDefaultMatchesLegacy);
 test('growthMix 越界被收敛', testGrowthMixOutOfRangeIsClamped);
 test('无 growth 数据时 growthMix 无效、仍为纯存量', testGrowthMixNoGrowthDataStillStockOnly);

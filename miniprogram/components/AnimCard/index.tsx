@@ -15,12 +15,11 @@ export interface AnimCardProps {
   coverFallback?: string;
   /**
    * 角标显示的评分：
-   *  - 'global'（默认）：全局评分（打分 + 按用户权重合成的热度，随「评分」页权重设置变化），
-   *    无 globalScore 时回退 score
-   *  - 'rating'：仅原始打分 score（社区 WR），不受权重影响
-   * 评分权重是当前用户的个人偏好，默认作用于他在全站看到的所有评分。
+   *  - 'global'（默认）：全局评分（= 社区打分 WR，2026-12-08 起不再混入热度）
+   *  - 'rating'：仅原始打分 score（社区 WR）
+   *  - 'none'：不显示评分角标（首页「最热」等热度场景使用，评分与热度解耦）
    */
-  scoreMode?: 'rating' | 'global';
+  scoreMode?: 'rating' | 'global' | 'none';
 }
 
 /** 封面区域：lazyLoad + error 降级 + 加载占位 */
@@ -100,11 +99,13 @@ const AnimCard: React.FC<AnimCardProps> = ({
   };
 
   const coverSrc = item.cover || coverFallback || '';
-  // 默认展示全局评分（含用户权重）；仅 scoreMode='rating' 时保持原始打分
+  // scoreMode='none' 不显示角标；'global' 用全局评分（= WR）；'rating' 用原始打分
   const coverScore =
-    scoreMode === 'global' && typeof item.globalScore === 'number'
-      ? item.globalScore
-      : item.score;
+    scoreMode === 'none'
+      ? undefined
+      : scoreMode === 'global' && typeof item.globalScore === 'number'
+        ? item.globalScore
+        : item.score;
 
   return (
     <View

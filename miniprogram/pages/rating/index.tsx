@@ -12,7 +12,6 @@ import {
   POPULARITY_WEIGHT,
 } from '@/utils/scoreWeight';
 import { goDetail } from '@/utils/nav';
-import { formatNumber } from '@/utils/util';
 import { usePagination } from '@/hooks/usePagination';
 import { toastError } from '@/utils/error';
 import AppIcon from '@/components/AppIcon';
@@ -26,13 +25,6 @@ import styles from './index.module.scss';
 const PAGE_SIZE = 20;
 /** 只有前三名展示奖牌样式 */
 const MEDAL_RANKS = 3;
-
-/** 评分 tab 的两个视图：评分榜（存量+日增按权重合成）/ 热度榜（只看日增） */
-type RankingView = 'ranking' | 'trending';
-const VIEW_TABS: { key: RankingView; label: string }[] = [
-  { key: 'ranking', label: '评分榜' },
-  { key: 'trending', label: '热度榜' },
-];
 
 /** 权重预设：一键切换常见偏好 */
 const PRESETS: { label: string; weights: ScoreWeights }[] = [
@@ -54,19 +46,12 @@ const RatingPage: React.FC = () => {
   const [category, setCategory] = useState('');
   /** 滑块拖动中：禁止列表重排，松手后再应用 */
   const [dragging, setDragging] = useState(false);
-  /** 当前视图：评分榜 / 热度榜 */
-  const [view, setView] = useState<RankingView>('ranking');
-
   const { list, loading, loadingMore, hasMore, load, handleLoadMore } = usePagination<Animation>(
     async (p) => {
-      if (view === 'trending') {
-        const res = await AnimationService.trending(p, PAGE_SIZE, category);
-        return { list: res.list || [], total: res.total };
-      }
       const res = await AnimationService.ranking(p, PAGE_SIZE, category);
       return { list: res.list || [], total: res.total };
     },
-    [category, view],
+    [category],
     (err) => toastError('[Rating]', err),
   );
 
@@ -138,10 +123,6 @@ const RatingPage: React.FC = () => {
     setCategory(cat);
   }, []);
 
-  const onSwitchView = useCallback((next: RankingView) => {
-    setView(next);
-  }, []);
-
   // 权重面板（weights 变化时重建）
   const weightPanel = useMemo(() => (
     <View className={styles.weightCard}>
@@ -198,39 +179,20 @@ const RatingPage: React.FC = () => {
       ))}
 
       <Text className={styles.weightTip}>
-        热度 = 播放量·点赞·弹幕按上述比例合成，每项按「存量 / 近期增速」各半混合；权重会影响你在全站看到的所有评分（首页、搜索、详情同步生效），只保存在本机。
+        热度 = 播放量·点赞·弹幕的累计值按上述比例合成（不含近期增速）；权重会影响你在全站看到的所有评分（首页、搜索、详情同步生效），只保存在本机。
       </Text>
     </View>
   ), [weights, dragging, onSlide, onSlideEnd, onPreset, onReset]);
 
   return (
     <View className={styles.pageRating}>
-      {view === 'ranking' && weightPanel}
+      {weightPanel}
 
       <View className={styles.toolbar}>
-        <View className={styles.viewTabs}>
-          {VIEW_TABS.map((tab) => (
-            <Text
-              key={tab.key}
-              className={`${styles.viewTab} ${view === tab.key ? styles.viewTabActive : ''}`}
-              onClick={() => onSwitchView(tab.key)}
-            >
-              {tab.label}
-            </Text>
-          ))}
-        </View>
         <View className={styles.toolbarRight}>
           <CategoryFilter value={category} onChange={onSwitchCategory} />
         </View>
       </View>
-
-      {view === 'trending' && (
-        <View className={styles.trendHint}>
-          <Text className={styles.trendHintText}>
-            按近期播放·点赞·弹幕的增长速度排名，不等同于累计热度；数据自上次采集起算。
-          </Text>
-        </View>
-      )}
 
       <Skeleton type="card" loading={loading}>
         {list.length > 0 ? (
@@ -238,12 +200,11 @@ const RatingPage: React.FC = () => {
             {list.map((item, idx) => {
               const rank = idx + 1;
               const globalScore = typeof item.globalScore === 'number' ? item.globalScore : 0;
-              const isTrend = view === 'trending';
               return (
                 <View key={item.bvid} className={styles.rankItem}>
                   <View className={`${styles.rankBadge} ${rank <= MEDAL_RANKS ? styles.rankBadgeTop : ''}`}>
                     <Text className={styles.rankBadgeText}>{medalOf(rank)}</Text>
-                    <Text className={styles.rankScore}>{isTrend ? '+' + formatNumber(item.play_growth || 0) : globalScore.toFixed(1)}</Text>
+                    <Text className={styles.rankScore}>{globalScore.toFixed(1)}</Text>
                   </View>
                   <View className={styles.rankCard}>
                     <AnimCard item={item} onClick={goDetail} />
@@ -257,8 +218,8 @@ const RatingPage: React.FC = () => {
           !loading && (
             <EmptyState
               icon={<AppIcon name="rating" size="100rpx" />}
-              title={view === 'trending' ? '暂无热度数据' : '暂无评分数据'}
-              description={view === 'trending' ? '等下一次采集后回来看看' : '换个分类看看'}
+              title="暂无评分数据"
+              description="换个分类看看"
             />
           )
         )}

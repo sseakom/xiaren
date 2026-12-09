@@ -177,6 +177,8 @@ const IndexPage: React.FC = () => {
                 key={item.bvid}
                 item={item}
                 onClick={goDetail}
+                // 「最热」是纯热度视角，不显示评分角标
+                scoreMode={sortBy === 'trend_desc' ? 'none' : 'global'}
               />
             ))}
 

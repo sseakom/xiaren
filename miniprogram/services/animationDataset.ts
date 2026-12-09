@@ -243,7 +243,7 @@ class AnimationDatasetServiceImpl {
   private weightsLoaded = false;
   /** 全局评分缓存：key=bvid → 评分结果；scale / weights 变化时整体重建 */
   private globalScoreMap = new Map<string, { total: number; popularityPart: number }>();
-  private globalScoreScale: MetricScale = { play: 0, like: 0, danmaku: 0 };
+  private globalScoreScale: MetricScale = { play: 0, like: 0, danmaku: 0, playGrowth: 0, likeGrowth: 0, danmakuGrowth: 0 };
   private globalScoreDirty = true;
 
   /** 读取本地权重；非法/缺失时用默认值（惰性，只读一次） */
