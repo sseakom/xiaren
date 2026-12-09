@@ -191,8 +191,8 @@ const IndexPage: React.FC = () => {
           !loading && (
             <EmptyState
               icon={<AppIcon name="movie" size="100rpx" />}
-              title="暂无片源"
-              description="正在努力收录中..."
+              title={sortBy === 'trend_desc' ? '暂无热度数据' : '暂无片源'}
+              description={sortBy === 'trend_desc' ? '等下一次采集后回来看看' : '正在努力收录中...'}
             />
           )
         )}

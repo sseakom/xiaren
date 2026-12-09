@@ -167,15 +167,12 @@ function toAnimation(item: AnimationSnapshot, globalScore?: number, popularityPa
 }
 
 /**
- * 首页「最热」：有趋势分（近期有增长）的按趋势分倒序排前面，
- * 没有日增数据的老视频按发布时间倒序跟在后面兜底，保证列表不会突然变短。
+ * 首页「最热」：只按趋势分（近期日增）倒序，分数相同按发布时间倒序。
+ * 没有日增数据的条目由调用方过滤掉（trendScoreOf 为 0 不进热度榜）。
  */
 function compareByTrend(a: AnimationSnapshot, b: AnimationSnapshot, scale: MetricScale): number {
-  const ta = trendScoreOf(a, scale);
-  const tb = trendScoreOf(b, scale);
-  if (ta > 0 && tb > 0) return tb - ta;
-  if (ta > 0) return -1;
-  if (tb > 0) return 1;
+  const diff = trendScoreOf(b, scale) - trendScoreOf(a, scale);
+  if (diff !== 0) return diff;
   return new Date(b.publish_time).getTime() - new Date(a.publish_time).getTime();
 }
 
@@ -453,6 +450,8 @@ class AnimationDatasetServiceImpl {
     const scale = this.globalScoreScale;
     const filtered = this.list
       .filter((item) => matchListCategory(item, category))
+      // 「最热」只展示有日增数据的条目，不用发布时间兜底
+      .filter((item) => sortBy !== 'trend_desc' || trendScoreOf(item, scale) > 0)
       .sort((a, b) => {
         if (sortBy === 'trend_desc') return compareByTrend(a, b, scale);
         if (isGlobalScoreSort(sortBy)) {
